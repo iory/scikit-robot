@@ -190,29 +190,61 @@ jobs:
         sudo apt-get update -qq -y
         sudo apt-get install -qq -y libspatialindex-dev freeglut3-dev libsuitesparse-dev libblas-dev liblapack-dev
         sudo apt-get install -qq -y xvfb # for headless testing
-    - name: Cache the Blender archive
-      # ~350MB fetched from download.blender.org by every one of these jobs on
-      # every run. It is keyed by version alone, so one download populates the
-      # cache for the whole matrix. Kept under $HOME rather than /opt because
-      # the cache action restores as the runner user, which cannot write there.
-      uses: actions/cache@v5
+    - name: Restore the Blender archive
+      # ~350MB fetched by every one of these jobs on every run. It is keyed by
+      # version alone, so one download serves the whole matrix. Kept under
+      # $HOME rather than /opt because the cache action restores as the runner
+      # user, which cannot write there.
+      id: blender-cache
+      uses: actions/cache/restore@v5
+      with:
+        path: ~/blender-archive
+        key: blender-${{ env.BLENDER_VERSION }}-linux-x64
+    - name: Download Blender
+      if: steps.blender-cache.outputs.cache-hit != 'true'
+      # Retried, then tried on mirrors, and checked against the release's
+      # published SHA-256 so a truncated or tampered file is never cached.
+      run: |
+        set -euo pipefail
+        mkdir -p ~/blender-archive
+        # The release directory carries only major.minor ("Blender4.2"),
+        # while the file name carries the full version.
+        series=${BLENDER_VERSION%.*}
+        name=blender-${BLENDER_VERSION}-linux-x64.tar.xz
+        path=release/Blender${series}
+        sums=blender-${BLENDER_VERSION}.sha256
+        fetch() {
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 \
+            --connect-timeout 30 "$1" -o "$2"
+        }
+        fetch "https://download.blender.org/${path}/${sums}" /tmp/blender.sha256
+        expected=$(awk -v f="$name" '$2 == f {print $1}' /tmp/blender.sha256)
+        test -n "$expected"
+        for base in https://download.blender.org \
+                    https://mirrors.ocf.berkeley.edu/blender \
+                    https://ftp.nluug.nl/pub/graphics/blender; do
+          if fetch "${base}/${path}/${name}" /tmp/"$name" \
+              && echo "${expected}  /tmp/${name}" | sha256sum -c --status; then
+            mv /tmp/"$name" ~/blender-archive/"$name"
+            echo "Downloaded Blender from ${base}"
+            break
+          fi
+          echo "::warning::Blender download from ${base} failed or did not match its checksum"
+        done
+        test -f ~/blender-archive/"$name"
+    - name: Save the Blender archive
+      # Saved straight after the download rather than at the end of the job,
+      # so a later test failure does not leave the next run to download again.
+      if: steps.blender-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v5
+      continue-on-error: true
       with:
         path: ~/blender-archive
         key: blender-${{ env.BLENDER_VERSION }}-linux-x64
     - name: Install Blender
       run: |
         set -euo pipefail
-        sudo apt-get install -qq -y wget
-        archive=~/blender-archive/blender-${BLENDER_VERSION}-linux-x64.tar.xz
-        if [ ! -f "$archive" ]; then
-          mkdir -p ~/blender-archive
-          # The release directory carries only major.minor ("Blender4.2"),
-          # while the file name carries the full version.
-          series=${BLENDER_VERSION%.*}
-          wget -q "https://download.blender.org/release/Blender${series}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
-            -O "$archive"
-        fi
-        sudo tar -xf "$archive" -C /opt
+        sudo tar -xf ~/blender-archive/"blender-${BLENDER_VERSION}-linux-x64.tar.xz" -C /opt
         sudo ln -s "/opt/blender-${BLENDER_VERSION}-linux-x64/blender" /usr/local/bin/blender
         blender --version
     - name: Install Pytest
