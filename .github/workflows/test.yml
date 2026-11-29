@@ -244,7 +244,7 @@ jobs:
     - name: Install Blender
       run: |
         set -euo pipefail
-        sudo tar -xf ~/blender-archive/blender-${BLENDER_VERSION}-linux-x64.tar.xz -C /opt
+        sudo tar -xf ~/blender-archive/"blender-${BLENDER_VERSION}-linux-x64.tar.xz" -C /opt
         sudo ln -s "/opt/blender-${BLENDER_VERSION}-linux-x64/blender" /usr/local/bin/blender
         blender --version
     - name: Install Pytest
