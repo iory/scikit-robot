@@ -22,6 +22,12 @@ Robot Collision
 - RobotCollisionChecker: Manages collision geometries for robot links
 - LinkCollisionGeometry: Geometry attached to a robot link
 
+Mesh Collision Scene
+--------------------
+- MeshCollisionScene: Named obstacles queried against a posed mesh, with
+  one cached FCL BVH per mesh (needs optional python-fcl)
+- mesh_pair_distance: Distance between two posed meshes
+
 Example
 -------
 >>> from skrobot.collision import Sphere, Capsule, collision_distance
@@ -52,6 +58,13 @@ from skrobot.collision.geometry import Capsule
 from skrobot.collision.geometry import CollisionGeometry
 from skrobot.collision.geometry import HalfSpace
 from skrobot.collision.geometry import Sphere
+
+# Posed meshes against named obstacles with cached BVHs (optional python-fcl)
+from skrobot.collision.mesh_scene import bvh_cache_size
+from skrobot.collision.mesh_scene import cached_bvh
+from skrobot.collision.mesh_scene import clear_bvh_cache
+from skrobot.collision.mesh_scene import mesh_pair_distance
+from skrobot.collision.mesh_scene import MeshCollisionScene
 
 # Robot collision
 from skrobot.collision.robot_collision import LinkCollisionGeometry
@@ -93,6 +106,12 @@ __all__ = [
     'CollisionReport',
     'link_transforms',
     'sample_surface',
+    # Posed meshes against named obstacles (cached BVHs)
+    'MeshCollisionScene',
+    'mesh_pair_distance',
+    'cached_bvh',
+    'clear_bvh_cache',
+    'bvh_cache_size',
     # Mesh self-collision + joint-limit sweep
     'SelfCollision',
     'sweep_limits',

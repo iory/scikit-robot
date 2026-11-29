@@ -14,6 +14,7 @@ API Reference
    interfaces
    sdfs
    planner
+   collision
    module_assembly
    viewers
    robot_model_tips
