@@ -102,6 +102,28 @@ Change the root link of a URDF file to a different link.
    # Verbose output
    skr change-urdf-root robot.urdf new_root output.urdf --verbose
 
+reparent-urdf
+~~~~~~~~~~~~~
+
+Move a link, together with its subtree, under a different parent link. Every
+link keeps its world pose at the zero configuration: only the parent and
+``<origin>`` of the joint whose child is the moved link change, and that joint
+keeps its name, type, axis and limits. Moving a link under itself or one of its
+descendants, or moving the root link, is rejected.
+
+.. code-block:: bash
+
+   # Hang camera_link under head_link
+   skr reparent-urdf robot.urdf output.urdf --move camera_link:head_link
+
+   # Several moves, applied in order
+   skr reparent-urdf robot.urdf output.urdf \
+       --move camera_link:head_link --move imu_link:torso_link
+
+   # Also rename the moved joint
+   skr reparent-urdf robot.urdf output.urdf \
+       --move camera_link:head_link:head_to_camera_joint
+
 modularize-urdf
 ~~~~~~~~~~~~~~~
 
@@ -173,6 +195,7 @@ For backward compatibility, all original individual commands are still available
    visualize-urdf robot.urdf
    convert-urdf-mesh robot.urdf --output converted.urdf
    change-urdf-root robot.urdf new_root output.urdf
+   reparent-urdf robot.urdf output.urdf --move camera_link:head_link
    modularize-urdf robot.urdf --output modular.urdf
    urdf-hash robot.urdf
    visualize-mesh mesh_file.stl
