@@ -20,6 +20,8 @@ from skrobot.urdf.modularize_urdf import transform_urdf_to_macro
 from skrobot.urdf.prepare_for_gazebo import prepare_urdf_for_gazebo
 from skrobot.urdf.prepare_for_gazebo import prepare_urdf_for_gazebo_file
 from skrobot.urdf.primitives_converter import convert_meshes_to_primitives
+from skrobot.urdf.reparent_link import reparent_link
+from skrobot.urdf.reparent_link import reparent_link_file
 from skrobot.urdf.robot_class_generator import generate_groups_from_geometry
 from skrobot.urdf.robot_class_generator import generate_robot_class_from_geometry
 from skrobot.urdf.ros_package_exporter import ROSPackageExporter
@@ -56,6 +58,8 @@ __all__ = [
     'flip_joint_axis_file',
     'merge_fixed_links',
     'merge_fixed_links_file',
+    'reparent_link',
+    'reparent_link_file',
     'scale_urdf',
     'generate_groups_from_geometry',
     'generate_robot_class_from_geometry',

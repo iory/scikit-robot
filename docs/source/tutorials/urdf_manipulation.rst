@@ -212,3 +212,9 @@ Scikit-robot provides comprehensive URDF manipulation tools:
 .. code-block:: bash
 
    skr change-urdf-root robot.urdf new_root_link output.urdf
+
+**reparent-urdf**: Move a link and its subtree under another parent link, keeping world poses at the zero configuration
+
+.. code-block:: bash
+
+   skr reparent-urdf robot.urdf output.urdf --move camera_link:head_link

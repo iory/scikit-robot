@@ -17,6 +17,7 @@ def get_available_apps():
         'convert_urdf_to_primitives': ('Convert URDF meshes to primitive shapes', None),
         'modularize_urdf': ('Modularize URDF files', None),
         'change_urdf_root': ('Change URDF root link', None),
+        'reparent_urdf': ('Move a link and its subtree under another parent link', None),
         'transform_urdf': ('Add world link with transform to URDF', None),
         'visualize_mesh': ('Visualize mesh file', None),
         'urdf_hash': ('Calculate URDF hash', None),
