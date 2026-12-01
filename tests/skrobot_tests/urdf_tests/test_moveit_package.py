@@ -114,6 +114,8 @@ def test_generated_package_tree(serial_package):
         "config/ros_gz_bridge.yaml",
         "launch/gazebo.launch.py",
         "launch/gazebo_moveit.launch.py",
+        "launch/move_group.launch.py",
+        "launch/moveit_mock.launch.py",
     }
     actual = {p.relative_to(serial_package).as_posix() for p in serial_package.rglob("*") if p.is_file()}
     assert expected <= actual, expected - actual
@@ -329,6 +331,7 @@ def test_gazebo_spawn_clears_geometry_below_the_base(tmp_path):
     # The wheel's lowest point is 0.1 + 0.05 = 0.15 m below the base origin.
     assert spawn_z == pytest.approx(0.15 + 0.01)
     assert _spawn_pose(launch) == (0.0, 0.0, spawn_z, 0.0, 0.0, 0.0)
+    assert _spawn_pose(package_dir / "launch" / "gazebo_moveit.launch.py") == _spawn_pose(launch)
 
 
 def test_gazebo_spawn_stays_at_zero_when_nothing_is_below(serial_package):
@@ -337,20 +340,25 @@ def test_gazebo_spawn_stays_at_zero_when_nothing_is_below(serial_package):
     assert set_gazebo_spawn_height(serial_package, ROBOT_NAME, package_name=PACKAGE_NAME) == 0.0
 
 
+def _launch_constants(launch):
+    return {node.targets[0].id: ast.literal_eval(node.value)
+            for node in ast.parse(launch.read_text()).body
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id.isupper()}
+
+
 def test_gazebo_launch_runs_the_config_urdf_and_its_controllers(serial_package):
     """gazebo.launch.py spawns config/<robot>.urdf (which carries the
     gz_ros2_control plugin) and both configured controllers."""
     from skrobot.urdf.ros_config import lint_gz_plugins
 
-    constants = {node.targets[0].id: ast.literal_eval(node.value)
-                 for node in ast.parse((serial_package / "launch" / "gazebo.launch.py").read_text()).body
-                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                 and node.targets[0].id.isupper()}
+    constants = _launch_constants(serial_package / "launch" / "gazebo.launch.py")
     assert constants["PACKAGE_NAME"] == PACKAGE_NAME
     assert constants["DESCRIPTION_FILE"] == f"config/{ROBOT_NAME}.urdf"
     assert constants["CONTROLLERS"] == ["joint_state_broadcaster", "all_joints_controller"]
     assert constants["BRIDGE_CONFIG"] == "config/ros_gz_bridge.yaml"
     assert constants["RVIZ_CONFIG"] == "config/moveit.rviz"
+    assert constants["AFTER_CONTROLLERS_LAUNCH"] is None
 
     ros2 = _read_yaml(serial_package / "config" / "ros2_controllers.yaml")
     assert set(constants["CONTROLLERS"]) <= set(ros2["controller_manager"]["ros__parameters"])
@@ -365,3 +373,43 @@ def test_package_xml_declares_what_the_gazebo_launch_runs(serial_package):
     root = ET.parse(serial_package / "package.xml").getroot()
     exec_depends = {el.text for el in root.findall("exec_depend")}
     assert set(GZ_SIM_EXEC_DEPENDS) <= exec_depends
+
+
+def test_gazebo_moveit_is_the_gazebo_launch_plus_move_group(serial_package):
+    """gazebo_moveit.launch.py runs the same simulation and includes
+    move_group.launch.py once the Gazebo-driven controllers are active."""
+    gazebo = _launch_constants(serial_package / "launch" / "gazebo.launch.py")
+    moveit = _launch_constants(serial_package / "launch" / "gazebo_moveit.launch.py")
+    assert moveit["AFTER_CONTROLLERS_LAUNCH"] == "launch/move_group.launch.py"
+    assert moveit["RVIZ_CONFIG"] is None, "RViz comes from move_group.launch.py"
+    for key in ("DESCRIPTION_FILE", "CONTROLLERS", "SPAWN_POSE", "BRIDGE_CONFIG", "WORLD"):
+        assert moveit[key] == gazebo[key], key
+
+    # MoveIt executes through the trajectory controller Gazebo runs.
+    moveit_controllers = _read_yaml(serial_package / "config" / "moveit_controllers.yaml")
+    names = moveit_controllers["moveit_simple_controller_manager"]["controller_names"]
+    assert set(names) <= set(moveit["CONTROLLERS"])
+
+
+def test_move_group_launch_follows_use_sim_time(serial_package):
+    text = (serial_package / "launch" / "move_group.launch.py").read_text()
+    constants = _launch_constants(serial_package / "launch" / "move_group.launch.py")
+    assert constants == {"PACKAGE_NAME": PACKAGE_NAME, "ROBOT_NAME": ROBOT_NAME}
+    assert "LaunchConfiguration('use_sim_time')" in text
+    assert "mock_components" not in text
+
+
+def test_mock_hardware_moveit_launch(serial_package):
+    """The mock-hardware MoveIt demo stays available under its own name."""
+    path = serial_package / "launch" / "moveit_mock.launch.py"
+    constants = _launch_constants(path)
+    assert constants["CONTROLLERS"] == ["joint_state_broadcaster", "all_joints_controller"]
+    assert constants["MOCK_HARDWARE_PLUGIN"] == "mock_components/GenericSystem"
+    assert "move_group.launch.py" in path.read_text()
+
+
+def test_launch_files_use_no_timers(serial_package):
+    for launch_file in sorted((serial_package / "launch").glob("*.py")):
+        names = {node.id for node in ast.walk(ast.parse(launch_file.read_text()))
+                 if isinstance(node, ast.Name)}
+        assert "TimerAction" not in names, launch_file.name
