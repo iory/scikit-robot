@@ -2,7 +2,8 @@
 # Smoke test: generate a package with skrobot's gz sim generators, build it
 # with colcon, launch each of its gz sim launch files with a headless Gazebo
 # server, and require the controllers to come up active and /joint_states to
-# publish.
+# publish.  For gazebo_moveit.launch.py, move_group must also come up and
+# plan and execute one joint-space goal on the Gazebo-driven controllers.
 #
 # Usage: tests/gz_sim_smoke/run.sh
 # Environment:
@@ -19,7 +20,11 @@ timeout_s=${GZ_SMOKE_TIMEOUT:-180}
 ws=${GZ_SMOKE_WORKDIR:-$(mktemp -d)}
 package=gz_smoke
 controllers=(joint_state_broadcaster all_joints_controller)
-launch_files=(gazebo.launch.py gz_sim_xacro.launch.py)
+launch_files=(gazebo.launch.py gz_sim_xacro.launch.py gazebo_moveit.launch.py)
+# The planning group build_moveit_package derives from gz_smoke.urdf, and a
+# goal inside the joint limits of gz_smoke.urdf.
+moveit_group=limb_1
+moveit_goal=(shoulder=0.5 elbow=0.4)
 
 echo "workspace: $ws"
 mkdir -p "$ws/src"
@@ -46,7 +51,7 @@ launch_pid=""
 stop_launch() {
   if [ -n "$launch_pid" ] && kill -0 "$launch_pid" 2>/dev/null; then
     # ros2 launch shuts its children down on SIGINT; the whole process group
-    # (it was started with setsid) is killed if that does not finish.
+    # (started as a job of its own) is killed if that does not finish.
     kill -INT -- "-$launch_pid" 2>/dev/null || true
     for _ in $(seq 20); do
       kill -0 "$launch_pid" 2>/dev/null || break
@@ -69,12 +74,21 @@ controllers_active() {
   echo "$listing"
 }
 
+move_group_ready() {
+  timeout 15 ros2 action list 2>/dev/null | grep -qx /move_action
+}
+
 status=0
 for launch_file in "${launch_files[@]}"; do
   log="$ws/${launch_file%.launch.py}.log"
   echo "::group::ros2 launch $package $launch_file gui:=false (log: $log)"
-  setsid ros2 launch "$package" "$launch_file" gui:=false rviz:=false >"$log" 2>&1 &
+  # Job control on for this one job, so it gets a process group of its own
+  # whose id is its pid (setsid would fork, and $! would not be the leader,
+  # whenever the caller already runs it as a group leader).
+  set -m
+  ros2 launch "$package" "$launch_file" gui:=false rviz:=false >"$log" 2>&1 &
   launch_pid=$!
+  set +m
 
   deadline=$(( SECONDS + timeout_s ))
   ok=false
@@ -84,22 +98,35 @@ for launch_file in "${launch_files[@]}"; do
       break
     fi
     if controllers_active; then
-      ok=true
-      break
+      if [ "$launch_file" != gazebo_moveit.launch.py ] || move_group_ready; then
+        ok=true
+        break
+      fi
     fi
     sleep 3
   done
+  if ! $ok && [ "$SECONDS" -ge "$deadline" ]; then
+    echo "controllers (and move_group, for MoveIt) not ready within ${timeout_s}s"
+  fi
 
   if $ok && ! timeout 30 ros2 topic echo --once /joint_states sensor_msgs/msg/JointState >/dev/null; then
     echo "controllers are active but /joint_states did not publish"
     ok=false
   fi
+  if $ok && [ "$launch_file" = gazebo_moveit.launch.py ]; then
+    echo "/move_action is up; planning and executing ${moveit_goal[*]}"
+    if ! python3 "$here/plan_once.py" --group "$moveit_group" "${moveit_goal[@]}"; then
+      echo "MoveIt did not plan and execute the goal on the Gazebo controllers"
+      ok=false
+    fi
+  fi
   stop_launch
   echo "::endgroup::"
   if $ok; then
-    echo "PASS: $launch_file -- ${controllers[*]} active, /joint_states publishing"
+    echo "PASS: $launch_file -- ${controllers[*]} active, /joint_states publishing$(
+      [ "$launch_file" = gazebo_moveit.launch.py ] && echo ", MoveIt goal executed")"
   else
-    echo "::error::FAIL: $launch_file -- controllers not active within ${timeout_s}s; launch log follows"
+    echo "::error::FAIL: $launch_file -- see the messages above; launch log follows"
     cat "$log"
     status=1
   fi

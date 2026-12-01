@@ -470,9 +470,12 @@ jobs:
     - uses: actions/checkout@v5
     - name: Add the ROS 2 apt repository
       uses: ./.github/actions/ros2-apt-source
-    - name: Install ROS 2, Gazebo and ros2_control
+    - name: Install ROS 2, Gazebo, ros2_control and MoveIt
       # ros-<distro>-ros-gz brings the Gazebo release paired with the distro
-      # (Harmonic for Jazzy) through the gz_*_vendor packages.
+      # (Harmonic for Jazzy) through the gz_*_vendor packages. The MoveIt
+      # packages are what gazebo_moveit.launch.py runs with rviz:=false:
+      # move_group, OMPL, KDL, the simple controller manager, and
+      # moveit_msgs for the planning check.
       run: |
         sudo apt-get update -qq
         sudo apt-get install -y --no-install-recommends \
@@ -484,6 +487,11 @@ jobs:
           ros-${{ matrix.ros-distribution }}-controller-manager \
           ros-${{ matrix.ros-distribution }}-robot-state-publisher \
           ros-${{ matrix.ros-distribution }}-xacro \
+          ros-${{ matrix.ros-distribution }}-moveit-ros-move-group \
+          ros-${{ matrix.ros-distribution }}-moveit-simple-controller-manager \
+          ros-${{ matrix.ros-distribution }}-moveit-planners-ompl \
+          ros-${{ matrix.ros-distribution }}-moveit-kinematics \
+          ros-${{ matrix.ros-distribution }}-moveit-msgs \
           ros-${{ matrix.ros-distribution }}-ament-cmake \
           python3-colcon-common-extensions
     - name: Install scikit-robot
@@ -491,7 +499,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip setuptools wheel
         pip install -e .
-    - name: Generate, build and run a package in headless Gazebo
+    - name: Generate, build and run a package in headless Gazebo (+ MoveIt)
       env:
         ROS_DISTRO_NAME: ${{ matrix.ros-distribution }}
         SKROBOT_PYTHON: python
