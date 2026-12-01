@@ -37,7 +37,11 @@ runs:
         fi
         codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
         deb=$(mktemp --suffix=.deb)
-        curl --fail --location --retry 3 --retry-delay 2 -o "$deb" \
+        # --retry alone only retries what curl deems transient (5xx, 408,
+        # 429); GitHub's release CDN has also failed here with a bare HTTP
+        # 618, which without --retry-all-errors ended the job on the first try.
+        curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 \
+          -o "$deb" \
           "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${version}/ros2-apt-source_${version}.${codename}_all.deb"
         sudo dpkg -i "$deb"
         rm -f "$deb"
