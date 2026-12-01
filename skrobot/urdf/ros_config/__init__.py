@@ -34,6 +34,9 @@ from skrobot.urdf.ros_config.moveit_generator import generate_controllers_yaml
 from skrobot.urdf.ros_config.moveit_generator import generate_srdf
 from skrobot.urdf.ros_config.moveit_package import build_moveit_package
 from skrobot.urdf.ros_config.moveit_package import set_gazebo_spawn_height
+from skrobot.urdf.ros_config.spawn_height import collision_reach
+from skrobot.urdf.ros_config.spawn_height import gz_spawn_height
+from skrobot.urdf.ros_config.spawn_height import lowest_collision_height
 from skrobot.urdf.ros_config.urdf_parser import parse_urdf_content
 
 
@@ -64,5 +67,8 @@ __all__ = [
     'write_gz_sim_launch',
     'build_moveit_package',
     'set_gazebo_spawn_height',
+    'lowest_collision_height',
+    'collision_reach',
+    'gz_spawn_height',
     'export_all_configs',
 ]
