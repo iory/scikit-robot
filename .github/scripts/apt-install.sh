@@ -7,14 +7,22 @@
 # A runner on us-east-1.ec2.archive.ubuntu.com once got no answer for 49 of
 # 671 packages, and a bare `apt-get install` sat on them for 30 minutes until
 # the job was cancelled; archive.ubuntu.com and security.ubuntu.com did not
-# answer either, while azure.archive.ubuntu.com did.  apt's own timeouts and
-# its mirror+file method did not end that kind of stall in a local test, so
+# answer either, while azure.archive.ubuntu.com did.  The runner image already
+# sends its Ubuntu sources through apt's mirror+file failover
+# (/etc/apt/apt-mirrors.txt: its own mirror, then archive, then security),
+# and neither that nor apt's timeouts ended the stall, there or in a local
+# test, so
 # each attempt here runs under `timeout`, and the next attempt points the
 # Ubuntu sources (the security pocket included: every archive mirror carries
-# it) at the next mirror.  `--error-on=any` makes `apt-get update` fail on an
-# index it could not fetch instead of only warning, which would otherwise
-# resurface as "Unable to locate package".  Other repositories
-# (packages.ros.org) are left as they are.
+# it) at the next mirror.  An Ubuntu index that could not be fetched only
+# warns in `apt-get update`, and then fails the install as "Unable to locate
+# package", which moves on to the next mirror all the same; failing `update`
+# itself would also fail on any third-party repository the runner image
+# carries.  The mirrors tried are the runner's own (from its mirror list, or
+# its plain archive URL), then Azure's, then Canonical's.  Other
+# repositories (packages.ros.org, ...) are left as they are, and with no
+# Ubuntu source to rewrite (ports.ubuntu.com on arm) there is a single
+# attempt against the sources as configured.
 #
 # Environment:
 #   APT_MIRRORS          mirrors to try, space separated (default: the
@@ -27,14 +35,17 @@ if [ "$(id -u)" -eq 0 ]; then sudo=(); else sudo=(sudo); fi
 update_timeout=${APT_UPDATE_TIMEOUT:-300}
 install_timeout=${APT_INSTALL_TIMEOUT:-1200}
 apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-ubuntu_re='https?://[^ ]*(archive|security)\.ubuntu\.com/ubuntu/?'
+ubuntu_re='mirror\+file:[^ ]+|https?://[^ ]*(archive|security)\.ubuntu\.com/ubuntu/?'
 
 sources=()
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
   [ -f "$f" ] && grep -qE "$ubuntu_re" "$f" && sources+=("$f")
 done
 if [ ${#sources[@]} -eq 0 ]; then
-  echo "::error::no Ubuntu apt sources found in /etc/apt"
+  echo "no Ubuntu archive source to rotate; one attempt as configured"
+  "${sudo[@]}" timeout "$update_timeout" apt-get "${apt_opts[@]}" update \
+    && exec "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive timeout "$install_timeout" \
+         apt-get "${apt_opts[@]}" install -y "$@"
   exit 1
 fi
 # each attempt rewrites the sources from these originals
@@ -44,12 +55,23 @@ for f in "${sources[@]}"; do cp "$f" "$backup/$(echo "$f" | tr / _)"; done
 if [ -n "${APT_MIRRORS:-}" ]; then
   read -r -a candidates <<< "$APT_MIRRORS"
 else
-  own=$(grep -hoE 'https?://[^ ]*archive\.ubuntu\.com/ubuntu/?' "${sources[@]}" | head -1)
-  candidates=(${own:+"$own"} http://azure.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/)
+  candidates=()
+  while read -r uri; do
+    case "$uri" in
+      mirror+file:*)
+        while read -r entry _; do
+          case "$entry" in ''|'#'*) ;; *) candidates+=("$entry") ;; esac
+        done < "${uri#mirror+file:}" ;;
+      *) candidates+=("$uri") ;;
+    esac
+  done < <(grep -hoE "$ubuntu_re" "${sources[@]}")
+  candidates+=(http://azure.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/)
 fi
 mirrors=()
 for m in "${candidates[@]}"; do
   m="${m%/}"
+  # the security host carries only the -security pockets
+  [[ "$m" == *//security.ubuntu.com/* ]] && continue
   [[ " ${mirrors[*]:-} " == *" $m "* ]] || mirrors+=("$m")
 done
 
@@ -63,7 +85,7 @@ for i in "${!mirrors[@]}"; do
   done
   # an install cut off by `timeout` can leave dpkg half done
   "${sudo[@]}" dpkg --configure -a || true
-  if "${sudo[@]}" timeout "$update_timeout" apt-get "${apt_opts[@]}" update --error-on=any \
+  if "${sudo[@]}" timeout "$update_timeout" apt-get "${apt_opts[@]}" update \
      && "${sudo[@]}" env DEBIAN_FRONTEND=noninteractive timeout "$install_timeout" \
           apt-get "${apt_opts[@]}" install -y "$@"; then
     exit 0
