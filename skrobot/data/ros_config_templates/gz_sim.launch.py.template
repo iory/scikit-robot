@@ -5,7 +5,7 @@ them here rather than in the code further down.
 
 Launch arguments:
   gui:=false   run the Gazebo server only (no window), e.g. in CI
-${rviz_doc}${xacro_doc}"""
+${after_doc}${rviz_doc}${xacro_doc}"""
 
 import os
 import re
@@ -51,6 +51,9 @@ WORLD = ${world}
 BRIDGE_CONFIG = ${bridge_config}
 # RViz config relative to the package's share directory, or None for no RViz.
 RVIZ_CONFIG = ${rviz_config}
+# Launch file relative to the package's share directory, included with
+# use_sim_time:=true once every controller is active, or None.
+AFTER_CONTROLLERS_LAUNCH = ${after_controllers_launch}
 
 
 def _resolve_find_directives(urdf_text):
@@ -136,19 +139,40 @@ def generate_launch_description():
         output='screen',
     )
 
+    after_controllers = []
+    if AFTER_CONTROLLERS_LAUNCH is not None:
+        after_controllers.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(pkg_share, AFTER_CONTROLLERS_LAUNCH)),
+            launch_arguments={'use_sim_time': 'true'}.items(),
+        ))
+
     after_spawn = []
     if CONTROLLERS:
         # gz_ros2_control starts the controller manager while the model is
         # being created, so the spawner starts once `create` is done
         # instead of after a guessed delay; it then waits for the
-        # controller manager's services itself.
-        after_spawn.append(Node(
+        # controller manager's services itself, and exits 0 only once
+        # every controller is active.
+        spawner = Node(
             package='controller_manager',
             executable='spawner',
             arguments=[*CONTROLLERS, '--controller-manager', CONTROLLER_MANAGER],
             parameters=[{'use_sim_time': True}],
             output='screen',
-        ))
+        )
+        after_spawn.append(spawner)
+
+        def _on_spawner_exit(event, context):
+            if event.returncode != 0:
+                return [EmitEvent(event=Shutdown(
+                    reason='controller spawner exited with code %d' % event.returncode))]
+            return [LogInfo(msg='controllers active: %s' % ', '.join(CONTROLLERS)),
+                    *after_controllers]
+
+        after_spawn.append(RegisterEventHandler(
+            OnProcessExit(target_action=spawner, on_exit=_on_spawner_exit)))
+    else:
+        after_spawn.extend(after_controllers)
     if RVIZ_CONFIG is not None:
         after_spawn.append(Node(
             package='rviz2',

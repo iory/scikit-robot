@@ -60,6 +60,13 @@ def test_controllers_start_on_create_exit_not_on_a_timer():
     assert "TimerAction" not in names
 
 
+def test_after_controllers_launch_is_included_on_spawner_exit():
+    text = _xacro_launch(after_controllers_launch="launch/move_group.launch.py")
+    assert _constants(text)["AFTER_CONTROLLERS_LAUNCH"] == "launch/move_group.launch.py"
+    assert _constants(_xacro_launch())["AFTER_CONTROLLERS_LAUNCH"] is None
+    assert "_on_spawner_exit" in text
+
+
 def test_plain_urdf_launch():
     text = generate_gz_sim_launch("p", "r", "config/r.urdf", rviz_config="config/r.rviz")
     constants = _constants(text)

@@ -53,6 +53,7 @@ def generate_gz_sim_launch(
     bridge_config: str = DEFAULT_BRIDGE_CONFIG,
     rviz_config: str | None = None,
     controller_manager: str = DEFAULT_CONTROLLER_MANAGER,
+    after_controllers_launch: str | None = None,
 ) -> str:
     """
     Generate a ROS 2 launch file running a robot in Gazebo (gz sim).
@@ -61,7 +62,10 @@ def generate_gz_sim_launch(
     ``robot_description`` topic, and the controllers are spawned when
     that ``create`` process exits successfully (an ``OnProcessExit``
     handler, not a fixed delay); a failed ``create`` shuts the launch
-    down instead of leaving the spawner waiting forever.
+    down instead of leaving the spawner waiting forever.  Likewise
+    ``after_controllers_launch`` (MoveIt's move_group, say) is included
+    when the spawner exits successfully, i.e. once every controller is
+    active.
 
     Parameters
     ----------
@@ -99,6 +103,11 @@ def generate_gz_sim_launch(
         starts with the controllers (``rviz:=false`` turns it off).
     controller_manager : str
         Controller manager node gz_ros2_control starts.
+    after_controllers_launch : str, optional
+        Launch file relative to the package share, included with
+        ``use_sim_time:=true`` once the controllers are active (right
+        after the spawn when there are none).  Launch arguments given to
+        the generated file (``rviz:=false``, say) reach it too.
 
     Returns
     -------
@@ -128,6 +137,8 @@ def generate_gz_sim_launch(
             "spawn_pose must be (x, y, z, roll, pitch, yaw), got {} values".format(len(spawn_pose)))
 
     rviz_doc = "  rviz:=false  do not start RViz\n" if rviz_config is not None else ""
+    after_doc = ("  (arguments are passed on to {})\n".format(after_controllers_launch)
+                 if after_controllers_launch is not None else "")
     xacro_doc = "".join(
         "  {}:=...  xacro argument (default {})\n".format(name, value)
         for name, value in xacro_args.items())
@@ -144,7 +155,9 @@ def generate_gz_sim_launch(
         world=repr(world),
         bridge_config=repr(bridge_config),
         rviz_config=repr(rviz_config),
+        after_controllers_launch=repr(after_controllers_launch),
         rviz_doc=rviz_doc,
+        after_doc=after_doc,
         xacro_doc=xacro_doc,
     )
 
