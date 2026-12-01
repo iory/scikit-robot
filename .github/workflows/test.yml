@@ -100,8 +100,7 @@ jobs:
         sphinx-build -T -W --keep-going -b html -d _build/doctrees -D language=en . _build/html
     - name: Install LaTeX dependencies
       run: |
-        sudo apt-get update -qq -y
-        sudo apt-get install -qq -y texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended latexmk
+        bash .github/scripts/apt-install.sh -qq texlive-latex-recommended texlive-latex-extra texlive-fonts-recommended latexmk
     - name: Build Sphinx Documentation (PDF)
       working-directory: ./docs
       run: |
@@ -187,9 +186,8 @@ jobs:
         done
     - name: Install APT On Linux
       run: |
-        sudo apt-get update -qq -y
-        sudo apt-get install -qq -y libspatialindex-dev freeglut3-dev libsuitesparse-dev libblas-dev liblapack-dev
-        sudo apt-get install -qq -y xvfb # for headless testing
+        # xvfb is for headless testing
+        bash .github/scripts/apt-install.sh -qq libspatialindex-dev freeglut3-dev libsuitesparse-dev libblas-dev liblapack-dev xvfb
     - name: Restore the Blender archive
       # ~350MB fetched by every one of these jobs on every run. It is keyed by
       # version alone, so one download serves the whole matrix. Kept under
@@ -416,8 +414,7 @@ jobs:
       # down. numpy needs no such entry -- python3-numpy arrives transitively
       # via rosidl-generator-py.
       run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends \
+        bash .github/scripts/apt-install.sh --no-install-recommends \
           ros-${{ matrix.ros-distribution }}-ros-base \
           ros-${{ matrix.ros-distribution }}-control-msgs \
           ros-${{ matrix.ros-distribution }}-trajectory-msgs \
@@ -477,8 +474,7 @@ jobs:
       # move_group, OMPL, KDL, the simple controller manager, and
       # moveit_msgs for the planning check.
       run: |
-        sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends \
+        bash .github/scripts/apt-install.sh --no-install-recommends \
           ros-${{ matrix.ros-distribution }}-ros-base \
           ros-${{ matrix.ros-distribution }}-ros-gz \
           ros-${{ matrix.ros-distribution }}-gz-ros2-control \
