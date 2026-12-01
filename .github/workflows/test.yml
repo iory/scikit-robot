@@ -450,6 +450,53 @@ jobs:
         pytest -v -p pytest_timeout --timeout=60 \
           tests/skrobot_tests/interfaces_tests/ros2/
 
+  gz-sim-smoke:
+    # A job of its own rather than a step in ros2-tests: it installs Gazebo
+    # Harmonic and the ros2_control stack (several hundred MB that the unit
+    # tests do not need) and runs for minutes, so it neither slows those
+    # tests down nor hides their result behind its own.
+    name: Gazebo smoke test (${{ matrix.ros-distribution }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ros-distribution: jazzy
+            os: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v5
+    - name: Add the ROS 2 apt repository
+      uses: ./.github/actions/ros2-apt-source
+    - name: Install ROS 2, Gazebo and ros2_control
+      # ros-<distro>-ros-gz brings the Gazebo release paired with the distro
+      # (Harmonic for Jazzy) through the gz_*_vendor packages.
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends \
+          ros-${{ matrix.ros-distribution }}-ros-base \
+          ros-${{ matrix.ros-distribution }}-ros-gz \
+          ros-${{ matrix.ros-distribution }}-gz-ros2-control \
+          ros-${{ matrix.ros-distribution }}-ros2-controllers \
+          ros-${{ matrix.ros-distribution }}-ros2controlcli \
+          ros-${{ matrix.ros-distribution }}-controller-manager \
+          ros-${{ matrix.ros-distribution }}-robot-state-publisher \
+          ros-${{ matrix.ros-distribution }}-xacro \
+          ros-${{ matrix.ros-distribution }}-ament-cmake \
+          python3-colcon-common-extensions
+    - name: Install scikit-robot
+      # The same interpreter and install as the ros2-tests job above.
+      run: |
+        python -m pip install --upgrade pip setuptools wheel
+        pip install -e .
+    - name: Generate, build and run a package in headless Gazebo
+      env:
+        ROS_DISTRO_NAME: ${{ matrix.ros-distribution }}
+        SKROBOT_PYTHON: python
+      run: tests/gz_sim_smoke/run.sh
+
   tests-windows:
     name: Run Unit Tests (Windows)
     needs: changes

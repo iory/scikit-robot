@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Smoke test: generate a package with skrobot's gz sim generators, build it
+# with colcon, launch each of its gz sim launch files with a headless Gazebo
+# server, and require the controllers to come up active and /joint_states to
+# publish.
+#
+# Usage: tests/gz_sim_smoke/run.sh
+# Environment:
+#   ROS_DISTRO_NAME  ROS 2 distribution under /opt/ros (default: jazzy)
+#   SKROBOT_PYTHON   interpreter that can import skrobot (default: python3)
+#   GZ_SMOKE_TIMEOUT seconds to wait for the controllers (default: 180)
+#   GZ_SMOKE_WORKDIR workspace directory (default: a fresh mktemp -d)
+set -eo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+distro=${ROS_DISTRO_NAME:-jazzy}
+python=${SKROBOT_PYTHON:-python3}
+timeout_s=${GZ_SMOKE_TIMEOUT:-180}
+ws=${GZ_SMOKE_WORKDIR:-$(mktemp -d)}
+package=gz_smoke
+controllers=(joint_state_broadcaster all_joints_controller)
+launch_files=(gazebo.launch.py gz_sim_xacro.launch.py)
+
+echo "workspace: $ws"
+mkdir -p "$ws/src"
+rm -rf "${ws:?}/src/$package"
+# Generated before ROS is sourced, so the ROS environment cannot shadow the
+# interpreter's own packages.
+$python "$here/make_package.py" "$ws/src/$package"
+
+# setup.bash reads unset variables, so it must not run under `set -u`.
+# shellcheck disable=SC1090
+source "/opt/ros/$distro/setup.bash"
+colcon --log-base "$ws/log" build --base-paths "$ws/src" --build-base "$ws/build" \
+  --install-base "$ws/install" --event-handlers console_direct-
+# shellcheck disable=SC1091
+source "$ws/install/setup.bash"
+
+# Keep this run's ROS graph and Gazebo transport to itself, so a developer
+# machine with other nodes or simulators running does not interfere.
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-$(( (RANDOM % 100) + 100 ))}
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export GZ_PARTITION="gz_smoke_$$"
+
+launch_pid=""
+stop_launch() {
+  if [ -n "$launch_pid" ] && kill -0 "$launch_pid" 2>/dev/null; then
+    # ros2 launch shuts its children down on SIGINT; the whole process group
+    # (it was started with setsid) is killed if that does not finish.
+    kill -INT -- "-$launch_pid" 2>/dev/null || true
+    for _ in $(seq 20); do
+      kill -0 "$launch_pid" 2>/dev/null || break
+      sleep 1
+    done
+    kill -KILL -- "-$launch_pid" 2>/dev/null || true
+  fi
+  launch_pid=""
+}
+trap stop_launch EXIT
+
+controllers_active() {
+  local listing
+  # strip the colour codes ros2control's CLI puts around the state
+  listing=$(timeout 15 ros2 control list_controllers 2>/dev/null \
+    | sed 's/\x1b\[[0-9;]*m//g') || return 1
+  for c in "${controllers[@]}"; do
+    grep -Eq "^${c}[[:space:]].*[[:space:]]active([[:space:]]|$)" <<<"$listing" || return 1
+  done
+  echo "$listing"
+}
+
+status=0
+for launch_file in "${launch_files[@]}"; do
+  log="$ws/${launch_file%.launch.py}.log"
+  echo "::group::ros2 launch $package $launch_file gui:=false (log: $log)"
+  setsid ros2 launch "$package" "$launch_file" gui:=false rviz:=false >"$log" 2>&1 &
+  launch_pid=$!
+
+  deadline=$(( SECONDS + timeout_s ))
+  ok=false
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if ! kill -0 "$launch_pid" 2>/dev/null; then
+      echo "ros2 launch exited before the controllers came up"
+      break
+    fi
+    if controllers_active; then
+      ok=true
+      break
+    fi
+    sleep 3
+  done
+
+  if $ok && ! timeout 30 ros2 topic echo --once /joint_states sensor_msgs/msg/JointState >/dev/null; then
+    echo "controllers are active but /joint_states did not publish"
+    ok=false
+  fi
+  stop_launch
+  echo "::endgroup::"
+  if $ok; then
+    echo "PASS: $launch_file -- ${controllers[*]} active, /joint_states publishing"
+  else
+    echo "::error::FAIL: $launch_file -- controllers not active within ${timeout_s}s; launch log follows"
+    cat "$log"
+    status=1
+  fi
+done
+exit $status
