@@ -17,6 +17,10 @@ import yaml
 
 from skrobot.data import data_dir
 from skrobot.urdf.ros_config.gazebo_generator import build_ros2_control_elements
+from skrobot.urdf.ros_config.gazebo_generator import generate_ros_gz_bridge_yaml
+from skrobot.urdf.ros_config.gazebo_launch import DEFAULT_BRIDGE_CONFIG
+from skrobot.urdf.ros_config.gazebo_launch import GZ_SIM_EXEC_DEPENDS
+from skrobot.urdf.ros_config.gazebo_launch import write_gz_sim_launch
 from skrobot.urdf.ros_config.moveit_generator import generate_srdf
 from skrobot.urdf.ros_config.urdf_parser import parse_urdf_content
 from skrobot.urdf.ros_package import rewrite_mesh_package_references
@@ -417,8 +421,59 @@ def lowest_collision_height(urdf_path):
     return lowest
 
 
-def set_gazebo_spawn_height(package_dir, robot_name, clearance=0.01):
+# The controllers build_moveit_package configures in ros2_controllers.yaml.
+_MOVEIT_PACKAGE_CONTROLLERS = ("joint_state_broadcaster", "all_joints_controller")
+
+
+def _write_gazebo_launch(package_dir, robot_name, package_name, spawn_z):
+    """Write the Gazebo launch files of a :func:`build_moveit_package` package.
+
+    ``launch/gazebo.launch.py`` runs the robot and its controllers in gz
+    sim with RViz.  When the package has MoveIt config (a
+    ``config/ros2_controllers.yaml``, written only for a robot with a
+    kinematic chain), ``launch/gazebo_moveit.launch.py`` is the same
+    simulation with ``launch/move_group.launch.py`` included once the
+    controllers are active; without it neither controllers nor MoveIt
+    are started.
+
+    Parameters
+    ----------
+    package_dir : Path
+        Package root.
+    robot_name : str
+        Robot name; the simulated description is ``config/<robot_name>.urdf``.
+    package_name : str
+        ROS package name.
+    spawn_z : float
+        Spawn height in metres.
+    """
+    has_controllers = (package_dir / "config" / "ros2_controllers.yaml").exists()
+    common = dict(
+        package_name=package_name,
+        robot_name=robot_name,
+        description_file="config/{}.urdf".format(robot_name),
+        controllers=_MOVEIT_PACKAGE_CONTROLLERS if has_controllers else (),
+        spawn_pose=(0.0, 0.0, spawn_z, 0.0, 0.0, 0.0),
+        bridge_config=DEFAULT_BRIDGE_CONFIG,
+    )
+    write_gz_sim_launch(package_dir / "launch" / "gazebo.launch.py",
+                        rviz_config="config/moveit.rviz", **common)
+    if has_controllers:
+        # RViz comes from move_group.launch.py, with the MoveIt plugins.
+        write_gz_sim_launch(package_dir / "launch" / "gazebo_moveit.launch.py",
+                            after_controllers_launch="launch/move_group.launch.py",
+                            **common)
+
+
+def set_gazebo_spawn_height(package_dir, robot_name, clearance=0.01, package_name=None):
     """Raise the Gazebo spawn so the robot's collision geometry clears the ground.
+
+    Regenerates ``launch/gazebo.launch.py`` (and ``launch/gazebo_moveit.
+    launch.py``) with the spawn height that
+    lifts the lowest collision geometry (zero pose) ``clearance`` above
+    the ground.  It is separate from :func:`build_moveit_package` because
+    the collision meshes may only become readable after a later mesh
+    conversion.
 
     Parameters
     ----------
@@ -428,6 +483,9 @@ def set_gazebo_spawn_height(package_dir, robot_name, clearance=0.01):
         Robot name (the config URDF is ``config/<robot_name>.urdf``).
     clearance : float
         Gap left between the lowest point and the ground, in metres.
+    package_name : str, optional
+        ROS package name given to :func:`build_moveit_package`; defaults
+        to ``robot_name`` as it does there.
 
     Returns
     -------
@@ -435,14 +493,11 @@ def set_gazebo_spawn_height(package_dir, robot_name, clearance=0.01):
         The spawn height written into ``launch/gazebo.launch.py``.
     """
     package_dir = Path(package_dir)
+    if package_name is None:
+        package_name = robot_name
     lowest = lowest_collision_height(package_dir / "config" / f"{robot_name}.urdf")
     spawn_z = 0.0 if lowest is None or lowest >= 0.0 else round(-lowest + clearance, 4)
-    launch = package_dir / "launch" / "gazebo.launch.py"
-    text = launch.read_text(encoding="utf-8")
-    new_text, count = re.subn(r"^(\s*spawn_z = )[-0-9.eE]+$", rf"\g<1>{spawn_z!r}", text, flags=re.M)
-    if count != 1:
-        raise ValueError(f"{launch} has no single 'spawn_z = ...' line to update")
-    launch.write_text(new_text, encoding="utf-8")
+    _write_gazebo_launch(package_dir, robot_name, package_name, spawn_z)
     return spawn_z
 
 
@@ -712,25 +767,34 @@ def build_moveit_package(
     )
 
     # --- Launch files ---
-    # Gazebo launch (Gazebo + RViz + controllers)
-    gazebo_tmpl = _load_template("gazebo.launch.py.template")
-    _write_file(
-        # set_gazebo_spawn_height() replaces this once the collision meshes
-        # are in a readable format.
-        gazebo_tmpl.substitute(robot_name=robot_name, package_name=package_name, spawn_z="0.0"),
-        launch_dir / "gazebo.launch.py",
-    )
-
-    # Gazebo + MoveIt + RViz launch
-    gazebo_moveit_tmpl = _load_template("gazebo_moveit.launch.py.template")
-    _write_file(
-        gazebo_moveit_tmpl.substitute(robot_name=robot_name, package_name=package_name),
-        launch_dir / "gazebo_moveit.launch.py",
-    )
+    # Gazebo launches (gazebo.launch.py: Gazebo + controllers + RViz;
+    # gazebo_moveit.launch.py: the same with MoveIt).  Spawned at z = 0
+    # here; set_gazebo_spawn_height() rewrites them once the collision
+    # meshes are in a readable format.
+    _write_file(generate_ros_gz_bridge_yaml(), config_dir / "ros_gz_bridge.yaml")
+    if chains:
+        # MoveIt itself, shared by the simulated and the mock-hardware
+        # launch below; written before _write_gazebo_launch, which includes it.
+        _write_file(
+            _load_template("move_group.launch.py.template").substitute(
+                robot_name=robot_name, package_name=package_name),
+            launch_dir / "move_group.launch.py")
+        _write_file(
+            _load_template("moveit_mock.launch.py.template").substitute(
+                robot_name=robot_name, package_name=package_name,
+                controllers=repr(list(_MOVEIT_PACKAGE_CONTROLLERS))),
+            launch_dir / "moveit_mock.launch.py")
+    _write_gazebo_launch(package_dir, robot_name, package_name, spawn_z=0.0)
 
     # --- Package metadata ---
     pkg_xml_tmpl = _load_template("package.xml.ros2.template")
-    _write_file(pkg_xml_tmpl.substitute(package_name=package_name), package_dir / "package.xml")
+    _write_file(
+        pkg_xml_tmpl.substitute(
+            package_name=package_name,
+            gz_exec_depends="\n".join(
+                "  <exec_depend>{}</exec_depend>".format(dep) for dep in GZ_SIM_EXEC_DEPENDS)),
+        package_dir / "package.xml",
+    )
 
     cmake_tmpl = _load_template("CMakeLists.txt.ros2.template")
     _write_file(cmake_tmpl.substitute(package_name=package_name), package_dir / "CMakeLists.txt")
