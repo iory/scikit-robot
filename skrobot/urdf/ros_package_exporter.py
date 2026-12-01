@@ -359,7 +359,8 @@ class ROSPackageExporter:
                     # Needs readable collision meshes, so it runs after the
                     # conversion above.
                     try:
-                        set_gazebo_spawn_height(package_dir, self.package_name)
+                        set_gazebo_spawn_height(package_dir, self.package_name,
+                                                package_name=self.package_name)
                     except Exception as e:
                         logger.warning("Could not compute the Gazebo spawn height (robot spawns at z=0): %s", e)
 

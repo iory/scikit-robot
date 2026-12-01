@@ -111,6 +111,7 @@ def test_generated_package_tree(serial_package):
         "config/moveit_controllers.yaml",
         "config/pilz_cartesian_limits.yaml",
         "config/ros2_controllers.yaml",
+        "config/ros_gz_bridge.yaml",
         "launch/gazebo.launch.py",
         "launch/gazebo_moveit.launch.py",
     }
@@ -305,6 +306,14 @@ LEGGED_URDF = """<?xml version="1.0"?>
 """
 
 
+def _spawn_pose(launch):
+    """SPAWN_POSE as written into a generated gz sim launch file."""
+    for node in ast.parse(launch.read_text()).body:
+        if isinstance(node, ast.Assign) and node.targets[0].id == "SPAWN_POSE":
+            return ast.literal_eval(node.value)
+    raise AssertionError("no SPAWN_POSE in {}".format(launch))
+
+
 def test_gazebo_spawn_clears_geometry_below_the_base(tmp_path):
     """A robot fixed to world stays where it is spawned, so geometry below
     its base must be lifted above the ground plane, not fixed inside it."""
@@ -313,19 +322,46 @@ def test_gazebo_spawn_clears_geometry_below_the_base(tmp_path):
     package_dir = tmp_path / "legged"
     build_moveit_package(package_dir, LEGGED_URDF, "legged")
     launch = package_dir / "launch" / "gazebo.launch.py"
-    assert "spawn_z = 0.0" in launch.read_text()
+    assert _spawn_pose(launch)[2] == 0.0
 
     spawn_z = set_gazebo_spawn_height(package_dir, "legged")
 
     # The wheel's lowest point is 0.1 + 0.05 = 0.15 m below the base origin.
     assert spawn_z == pytest.approx(0.15 + 0.01)
-    text = launch.read_text()
-    assert f"spawn_z = {spawn_z!r}" in text
-    assert "'-z', str(spawn_z)" in text
-    ast.parse(text)
+    assert _spawn_pose(launch) == (0.0, 0.0, spawn_z, 0.0, 0.0, 0.0)
 
 
 def test_gazebo_spawn_stays_at_zero_when_nothing_is_below(serial_package):
     from skrobot.urdf.ros_config.moveit_package import set_gazebo_spawn_height
 
-    assert set_gazebo_spawn_height(serial_package, ROBOT_NAME) == 0.0
+    assert set_gazebo_spawn_height(serial_package, ROBOT_NAME, package_name=PACKAGE_NAME) == 0.0
+
+
+def test_gazebo_launch_runs_the_config_urdf_and_its_controllers(serial_package):
+    """gazebo.launch.py spawns config/<robot>.urdf (which carries the
+    gz_ros2_control plugin) and both configured controllers."""
+    from skrobot.urdf.ros_config import lint_gz_plugins
+
+    constants = {node.targets[0].id: ast.literal_eval(node.value)
+                 for node in ast.parse((serial_package / "launch" / "gazebo.launch.py").read_text()).body
+                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id.isupper()}
+    assert constants["PACKAGE_NAME"] == PACKAGE_NAME
+    assert constants["DESCRIPTION_FILE"] == f"config/{ROBOT_NAME}.urdf"
+    assert constants["CONTROLLERS"] == ["joint_state_broadcaster", "all_joints_controller"]
+    assert constants["BRIDGE_CONFIG"] == "config/ros_gz_bridge.yaml"
+    assert constants["RVIZ_CONFIG"] == "config/moveit.rviz"
+
+    ros2 = _read_yaml(serial_package / "config" / "ros2_controllers.yaml")
+    assert set(constants["CONTROLLERS"]) <= set(ros2["controller_manager"]["ros__parameters"])
+    assert lint_gz_plugins((serial_package / "config" / f"{ROBOT_NAME}.urdf").read_text()) == []
+    bridge = _read_yaml(serial_package / "config" / "ros_gz_bridge.yaml")
+    assert [entry["ros_topic_name"] for entry in bridge] == ["/clock"]
+
+
+def test_package_xml_declares_what_the_gazebo_launch_runs(serial_package):
+    from skrobot.urdf.ros_config import GZ_SIM_EXEC_DEPENDS
+
+    root = ET.parse(serial_package / "package.xml").getroot()
+    exec_depends = {el.text for el in root.findall("exec_depend")}
+    assert set(GZ_SIM_EXEC_DEPENDS) <= exec_depends
