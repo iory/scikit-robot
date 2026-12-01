@@ -22,6 +22,7 @@ from skrobot.urdf.ros_config.gazebo_launch import DEFAULT_BRIDGE_CONFIG
 from skrobot.urdf.ros_config.gazebo_launch import GZ_SIM_EXEC_DEPENDS
 from skrobot.urdf.ros_config.gazebo_launch import write_gz_sim_launch
 from skrobot.urdf.ros_config.moveit_generator import generate_srdf
+from skrobot.urdf.ros_config.spawn_height import gz_spawn_height
 from skrobot.urdf.ros_config.urdf_parser import parse_urdf_content
 from skrobot.urdf.ros_package import rewrite_mesh_package_references
 
@@ -348,79 +349,6 @@ def _patch_dae_for_gazebo(dae_path):
     dae_path.write_text(data, encoding="utf-8")
 
 
-def _collision_points(collision, base_path):
-    """Points spanning one ``<collision>`` geometry in its own frame, or None.
-
-    Meshes are resolved and loaded the way
-    :func:`skrobot.urdf.link_origins.geometry_centroid` does it.
-    """
-    import numpy as np
-
-    from skrobot.utils.urdf import get_filename
-    from skrobot.utils.urdf import load_meshes
-
-    geometry = collision.find("geometry")
-    if geometry is None:
-        return None
-    corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)], dtype=float)
-    box = geometry.find("box")
-    if box is not None:
-        return corners * np.array([float(v) for v in box.get("size").split()]) / 2.0
-    sphere = geometry.find("sphere")
-    if sphere is not None:
-        return corners * float(sphere.get("radius"))
-    cylinder = geometry.find("cylinder")
-    if cylinder is not None:
-        r = float(cylinder.get("radius"))
-        return corners * np.array([r, r, float(cylinder.get("length")) / 2.0])
-    mesh = geometry.find("mesh")
-    if mesh is None or mesh.get("filename") is None:
-        return None
-    filename = get_filename(str(base_path), mesh.get("filename"))
-    if filename is None:
-        return None
-    meshes = load_meshes(filename)
-    if not meshes:
-        return None
-    scale = np.array([float(v) for v in mesh.get("scale", "1 1 1").split()])
-    return np.vstack([np.asarray(m.vertices) for m in meshes]) * scale
-
-
-def lowest_collision_height(urdf_path):
-    """Lowest z of any collision geometry at the zero pose, or None if unknown.
-
-    Every joint is taken at zero, which is the pose the generated Gazebo
-    launch starts in (``initial_positions.yaml``).
-
-    Parameters
-    ----------
-    urdf_path : str or Path
-        URDF file. Relative and ``package://`` mesh paths are resolved from
-        its directory.
-
-    Returns
-    -------
-    float or None
-        Height in metres, in the frame of the URDF's root link.
-    """
-    from skrobot.assembly.module_assembly import RobotAssembly
-    from skrobot.utils.urdf import parse_origin
-
-    urdf_path = Path(urdf_path)
-    root = ET.parse(str(urdf_path)).getroot()
-    link_to_world = RobotAssembly._link_transforms(root)
-    lowest = None
-    for link in root.findall("link"):
-        for collision in link.findall("collision"):
-            points = _collision_points(collision, urdf_path.parent)
-            if points is None:
-                continue
-            mat = link_to_world[link.get("name")] @ parse_origin(collision)
-            z = float((points @ mat[:3, :3].T + mat[:3, 3])[:, 2].min())
-            lowest = z if lowest is None else min(lowest, z)
-    return lowest
-
-
 # The controllers build_moveit_package configures in ros2_controllers.yaml.
 _MOVEIT_PACKAGE_CONTROLLERS = ("joint_state_broadcaster", "all_joints_controller")
 
@@ -495,8 +423,8 @@ def set_gazebo_spawn_height(package_dir, robot_name, clearance=0.01, package_nam
     package_dir = Path(package_dir)
     if package_name is None:
         package_name = robot_name
-    lowest = lowest_collision_height(package_dir / "config" / f"{robot_name}.urdf")
-    spawn_z = 0.0 if lowest is None or lowest >= 0.0 else round(-lowest + clearance, 4)
+    spawn_z = gz_spawn_height(package_dir / "config" / f"{robot_name}.urdf",
+                              clearance=clearance)
     _write_gazebo_launch(package_dir, robot_name, package_name, spawn_z)
     return spawn_z
 
