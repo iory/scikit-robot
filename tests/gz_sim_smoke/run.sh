@@ -4,6 +4,10 @@
 # server, and require the controllers to come up active and /joint_states to
 # publish.  For gazebo_moveit.launch.py, move_group must also come up and
 # plan and execute one joint-space goal on the Gazebo-driven controllers.
+# For gz_sim_xacro.launch.py, its IMU must reach ROS through the bridge,
+# reading gravity, and its contact sensor's topic must exist in Gazebo.
+# Before any launch, skrobot's predicted Gazebo collision names are
+# compared with `gz sdf -p`.
 #
 # Usage: tests/gz_sim_smoke/run.sh
 # Environment:
@@ -41,6 +45,13 @@ colcon --log-base "$ws/log" build --base-paths "$ws/src" --build-base "$ws/build
 # shellcheck disable=SC1091
 source "$ws/install/setup.bash"
 
+echo "::group::collision names: skrobot vs gz sdf -p"
+python3 "$here/check_collision_names.py" "$ws/src/$package/collision_names" || {
+  echo "::error::FAIL: gz_collision_names does not match Gazebo's URDF conversion"
+  exit 1
+}
+echo "::endgroup::"
+
 # Keep this run's ROS graph and Gazebo transport to itself, so a developer
 # machine with other nodes or simulators running does not interfere.
 export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-$(( (RANDOM % 100) + 100 ))}
@@ -72,6 +83,21 @@ controllers_active() {
     grep -Eq "^${c}[[:space:]].*[[:space:]]active([[:space:]]|$)" <<<"$listing" || return 1
   done
   echo "$listing"
+}
+
+# The forearm IMU of gz_sim_xacro.launch.py, held still by its controller:
+# its message must arrive on the ROS side with the frame link as frame_id
+# and an acceleration of about g.
+imu_reads_gravity() {
+  timeout 30 ros2 topic echo --once /forearm_imu sensor_msgs/msg/Imu 2>/dev/null \
+    | python3 -c '
+import math, sys, yaml
+msg = yaml.safe_load(sys.stdin.read().split("---")[0])
+a = msg["linear_acceleration"]
+norm = math.sqrt(a["x"] ** 2 + a["y"] ** 2 + a["z"] ** 2)
+print("/forearm_imu frame_id={} |a|={:.3f}".format(msg["header"]["frame_id"], norm))
+sys.exit(0 if msg["header"]["frame_id"] == "forearm_imu_frame" and abs(norm - 9.8) < 0.5 else 1)
+'
 }
 
 move_group_ready() {
@@ -113,6 +139,15 @@ for launch_file in "${launch_files[@]}"; do
     echo "controllers are active but /joint_states did not publish"
     ok=false
   fi
+  if $ok && [ "$launch_file" = gz_sim_xacro.launch.py ]; then
+    if ! imu_reads_gravity; then
+      echo "/forearm_imu did not reach ROS reading gravity from forearm_imu_frame"
+      ok=false
+    elif ! timeout 15 gz topic -l | grep -qx /forearm_contact; then
+      echo "Gazebo has no /forearm_contact topic: the contact sensor was not created"
+      ok=false
+    fi
+  fi
   if $ok && [ "$launch_file" = gazebo_moveit.launch.py ]; then
     echo "/move_action is up; planning and executing ${moveit_goal[*]}"
     if ! python3 "$here/plan_once.py" --group "$moveit_group" "${moveit_goal[@]}"; then
@@ -124,7 +159,8 @@ for launch_file in "${launch_files[@]}"; do
   echo "::endgroup::"
   if $ok; then
     echo "PASS: $launch_file -- ${controllers[*]} active, /joint_states publishing$(
-      [ "$launch_file" = gazebo_moveit.launch.py ] && echo ", MoveIt goal executed")"
+      [ "$launch_file" = gazebo_moveit.launch.py ] && echo ", MoveIt goal executed")$(
+      [ "$launch_file" = gz_sim_xacro.launch.py ] && echo ", IMU and contact sensors up")"
   else
     echo "::error::FAIL: $launch_file -- see the messages above; launch log follows"
     cat "$log"
