@@ -2159,7 +2159,8 @@ def rotation_angle(mat, return_angular_velocity=False):
     """Inverse Rodrigues formula Convert Rotation-Matrix to Axis-Angle.
 
     Return theta and axis.
-    If given unit matrix, return None.
+    If given unit matrix, return ``(None, None)``, or ``None`` if
+    `return_angular_velocity` is True.
 
     Parameters
     ----------
@@ -2180,8 +2181,8 @@ def rotation_angle(mat, return_angular_velocity=False):
     --------
     >>> import numpy
     >>> from skrobot.coordinates.math import rotation_angle
-    >>> rotation_angle(numpy.eye(3)) is None
-    True
+    >>> rotation_angle(numpy.eye(3))
+    (None, None)
     >>> rotation_angle(numpy.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]]))
     (1.5707963267948966, array([0., 1., 0.]))
     """
@@ -2191,14 +2192,30 @@ def rotation_angle(mat, return_angular_velocity=False):
             return None
         else:
             return None, None
-    theta = np.arccos((np.trace(mat) - 1) / 2)
+    # Rounding can push the cosine slightly outside of [-1, 1].
+    cos_theta = np.clip((np.trace(mat) - 1) / 2, -1.0, 1.0)
+    theta = np.arccos(cos_theta)
     if abs(theta) < _EPS:
         raise ValueError('Rotation Angle is too small. \nvalue : {}'.
                          format(theta))
-    axis = 1.0 / (2 * np.sin(theta)) \
-        * np.array([mat[2, 1] - mat[1, 2],
-                    mat[0, 2] - mat[2, 0],
-                    mat[1, 0] - mat[0, 1]])
+    skew = np.array([mat[2, 1] - mat[1, 2],
+                     mat[0, 2] - mat[2, 0],
+                     mat[1, 0] - mat[0, 1]])
+    if pi - theta < 1e-6:
+        # Close to a half turn the skew-symmetric part of the matrix
+        # vanishes (sin(theta) -> 0), so the axis is taken from the
+        # symmetric part instead:
+        #   (R + R^T) / 2 = cos(theta) I + (1 - cos(theta)) n n^T
+        outer = ((mat + mat.T) / 2.0 - cos_theta * np.eye(3)) \
+            / (1.0 - cos_theta)
+        axis = outer[:, np.argmax(np.diag(outer))]
+        axis = axis / np.linalg.norm(axis)
+        # n and -n describe the same half turn. Otherwise the
+        # skew-symmetric part gives the sign.
+        if np.dot(axis, skew) < 0:
+            axis = -axis
+    else:
+        axis = 1.0 / (2 * np.sin(theta)) * skew
 
     if return_angular_velocity:
         angular_velocity = axis * theta
