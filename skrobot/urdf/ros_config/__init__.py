@@ -2,8 +2,8 @@
 """Configuration-file generators for robot URDFs.
 
 Generators for MoveIt2 (SRDF, controllers) and Gazebo (physics,
-plugins, ros2_control, ros_gz_bridge config, gz sim launch files, plugin
-name checks), plus a lightweight URDF metadata parser and a
+plugins, ros2_control, sensors, ros_gz_bridge config, gz sim launch
+files, plugin name checks), plus a lightweight URDF metadata parser and a
 zip exporter bundling them together with caller-provided extras, plus
 a builder that writes a complete MoveIt 2 package from a URDF.
 """
@@ -28,6 +28,13 @@ from skrobot.urdf.ros_config.gazebo_generator import lint_gz_plugins
 from skrobot.urdf.ros_config.gazebo_generator import lint_gz_system_plugin
 from skrobot.urdf.ros_config.gazebo_generator import lint_ros2_control_hardware_plugin
 from skrobot.urdf.ros_config.gazebo_launch import GZ_SIM_EXEC_DEPENDS
+from skrobot.urdf.ros_config.gazebo_sensors import GZ_SENSOR_TYPES
+from skrobot.urdf.ros_config.gazebo_sensors import GzSensor
+from skrobot.urdf.ros_config.gazebo_sensors import build_gz_sensor_elements
+from skrobot.urdf.ros_config.gazebo_sensors import gz_collision_names
+from skrobot.urdf.ros_config.gazebo_sensors import gz_lumped_link
+from skrobot.urdf.ros_config.gazebo_sensors import gz_sensor_bridge_topics
+from skrobot.urdf.ros_config.gazebo_sensors import lint_gz_sensors
 from skrobot.urdf.ros_config.gazebo_launch import generate_gz_sim_launch
 from skrobot.urdf.ros_config.gazebo_launch import write_gz_sim_launch
 from skrobot.urdf.ros_config.moveit_generator import generate_controllers_yaml
@@ -62,6 +69,13 @@ __all__ = [
     'lint_gz_system_plugin',
     'lint_ros2_control_hardware_plugin',
     'lint_gz_plugins',
+    'GZ_SENSOR_TYPES',
+    'GzSensor',
+    'build_gz_sensor_elements',
+    'gz_collision_names',
+    'gz_lumped_link',
+    'gz_sensor_bridge_topics',
+    'lint_gz_sensors',
     'GZ_SIM_EXEC_DEPENDS',
     'generate_gz_sim_launch',
     'write_gz_sim_launch',

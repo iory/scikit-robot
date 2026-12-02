@@ -314,7 +314,8 @@ def lint_gz_plugins(urdf: str | ET.Element) -> list[GzPluginIssue]:
     :func:`lint_ros2_control_hardware_plugin`, a ros2_control block on
     gz_ros2_control's hardware interface with no gz_ros2_control system
     plugin in any ``<gazebo>`` block is an error: nothing would load the
-    controller manager, so the robot spawns limp.
+    controller manager, so the robot spawns limp.  The sensors are checked
+    too (:func:`~skrobot.urdf.ros_config.gazebo_sensors.lint_gz_sensors`).
 
     Parameters
     ----------
@@ -350,6 +351,8 @@ def lint_gz_plugins(urdf: str | ET.Element) -> list[GzPluginIssue]:
             "ros2_control uses '{}' but no <gazebo> block loads the '{}' system "
             "plugin, so no controller manager starts".format(
                 GZ_HARDWARE_PLUGIN, GZ_SYSTEM_PLUGIN_NAME)))
+    from skrobot.urdf.ros_config.gazebo_sensors import lint_gz_sensors
+    issues.extend(lint_gz_sensors(root))
     return issues
 
 
