@@ -336,6 +336,33 @@ class TestMath(unittest.TestCase):
             rotation_angle(np.eye(3), return_angular_velocity=True),
             None)
 
+    def test_rotation_angle_half_turn(self):
+        # sin(theta) is zero for a half turn, so the axis cannot be read
+        # from the skew-symmetric part of the matrix.
+        axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1],
+                [1, 1, 0], [1, 2, 3], [-1, 2, -3]]
+        for axis in axes:
+            axis = np.array(axis, dtype=np.float64)
+            axis /= np.linalg.norm(axis)
+            for theta in [pi, pi - 1e-9, pi - 1e-7]:
+                rot = rodrigues(axis, theta)
+                rec_theta, rec_axis = rotation_angle(rot)
+                testing.assert_almost_equal(rec_theta, theta)
+                testing.assert_almost_equal(np.linalg.norm(rec_axis), 1.0)
+                if theta < pi:
+                    # The sign of the axis is still observable.
+                    testing.assert_array_almost_equal(rec_axis, axis)
+                testing.assert_array_almost_equal(
+                    rodrigues(rec_axis, rec_theta), rot)
+                angular_velocity = rotation_angle(
+                    rot, return_angular_velocity=True)
+                testing.assert_array_almost_equal(
+                    rodrigues(angular_velocity), rot)
+
+        theta, axis = rotation_angle(np.diag([-1.0, -1.0, 1.0]))
+        testing.assert_almost_equal(theta, pi)
+        testing.assert_array_almost_equal(axis, [0, 0, 1])
+
     def test_outer_product_matrix(self):
         testing.assert_array_equal(skew_symmetric_matrix([1, 2, 3]),
                                    np.array([[0.0, -3.0, 2.0],
