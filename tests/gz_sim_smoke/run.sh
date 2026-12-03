@@ -88,8 +88,12 @@ controllers_active() {
 # The forearm IMU of gz_sim_xacro.launch.py, held still by its controller:
 # its message must arrive on the ROS side with the frame link as frame_id
 # and an acceleration of about g.
+# --no-lost-messages: otherwise `ros2 topic echo` prints a "A message was
+# lost!!!" notice to stdout ahead of the message whenever the subscription
+# drops one, and that notice is what the parser below would read.
 imu_reads_gravity() {
-  timeout 30 ros2 topic echo --once /forearm_imu sensor_msgs/msg/Imu 2>/dev/null \
+  timeout 30 ros2 topic echo --once --no-lost-messages /forearm_imu \
+    sensor_msgs/msg/Imu 2>/dev/null \
     | python3 -c '
 import math, sys, yaml
 msg = yaml.safe_load(sys.stdin.read().split("---")[0])
