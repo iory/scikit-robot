@@ -14,6 +14,10 @@ from skrobot.coordinates.math import select_by_mask
 logger = getLogger(__name__)
 
 _default_max_joint_velocity = 1.0
+# Whether a joint with no usable max_joint_velocity has been reported yet:
+# robot descriptions often leave every joint's velocity at zero, and one
+# warning per joint buries everything else in the log.
+_warned_zero_velocity = False
 _default_max_joint_torque = 1.0
 # How far past a limit a joint angle [rad or m] is taken as rounding (a float32
 # solution comes back as 1.5700000524 for a limit of 1.57): clamped without a
@@ -133,6 +137,24 @@ def calc_target_joint_dimension_from_link_list(link_list):
         if hasattr(link, 'joint'):
             n += link.joint.joint_dof
     return n
+
+
+def _report_zero_velocity(joint_name, default):
+    """Say that a joint's max_joint_velocity was not positive and defaulted.
+
+    The first such joint in a process is a warning; the rest are debug
+    messages, as a description that leaves one velocity at zero usually
+    leaves them all.
+    """
+    global _warned_zero_velocity
+    message = ('Joint "%s" max_joint_velocity cannot be zero. '
+               'Setting to default value %s.%s')
+    if _warned_zero_velocity:
+        logger.debug(message, joint_name, default, '')
+        return
+    _warned_zero_velocity = True
+    logger.warning(message, joint_name, default,
+                   ' Further joints like this are logged at debug level.')
 
 
 class _MimicJointHook(object):
@@ -476,6 +498,67 @@ class Joint(object):
         mimic_joint_hook = _MimicJointHook(self, joint, multiplier, offset)
         self.register_hook(mimic_joint_hook)
 
+    def mimic_safe_limits(self):
+        """Range of this joint over which its mimic followers stay in limits.
+
+        A follower moves as ``multiplier * q + offset`` but is clamped at its
+        own limits, after which the coupling no longer holds. This returns
+        ``(min_angle, max_angle)`` narrowed so that every follower -- and
+        every follower of a follower -- stays within its limits, keeping the
+        coupling exact. Without followers it is this joint's own limits.
+
+        Returns
+        -------
+        min_angle : float
+        max_angle : float
+
+        Raises
+        ------
+        ValueError
+            When no value of this joint keeps every follower within its
+            limits, or the mimic couplings form a loop.
+
+        Examples
+        --------
+        >>> from skrobot.model import Link, RotationalJoint
+        >>> def joint(name, lo, hi):
+        ...     return RotationalJoint(child_link=Link(name=name),
+        ...                            name=name, min_angle=lo, max_angle=hi)
+        >>> driver = joint('driver', -1.0, 1.0)
+        >>> follower = joint('follower', -0.5, 0.5)
+        >>> driver.register_mimic_joint(follower, 2.0, 0.0)
+        >>> driver.mimic_safe_limits()
+        (-0.25, 0.25)
+        """
+        return self._mimic_safe_limits(set())
+
+    def _mimic_safe_limits(self, visiting):
+        if id(self) in visiting:
+            raise ValueError(
+                '{} mimics itself through a loop of mimic joints'.format(self))
+        visiting = visiting | {id(self)}
+        lower = -np.inf if self.min_angle is None else float(self.min_angle)
+        upper = np.inf if self.max_angle is None else float(self.max_angle)
+        for hook in self._hooks:
+            if not isinstance(hook, _MimicJointHook) \
+                    or hook.this_joint is not self:
+                continue
+            f_lower, f_upper = hook.other_joint._mimic_safe_limits(visiting)
+            m, o = float(hook.multiplier), float(hook.offset)
+            if m == 0.0:
+                if not f_lower <= o <= f_upper:
+                    raise ValueError(
+                        '{} is held at {} by {}, outside its limits'.format(
+                            hook.other_joint, o, self))
+                continue
+            a, b = (f_lower - o) / m, (f_upper - o) / m
+            lower, upper = max(lower, min(a, b)), min(upper, max(a, b))
+        if lower > upper:
+            raise ValueError(
+                'no angle of {} keeps its mimic followers within their '
+                'limits'.format(self))
+        return lower, upper
+
     @property
     def world_axis(self):
         """Return joint axis in world coordinate system.
@@ -618,10 +701,7 @@ class RotationalJoint(Joint):
         self.joint_torque = 0.0  # [Nm]
 
         if max_joint_velocity <= 0:
-            message = '[WARN] Joint "{}" '.format(self.name)
-            message += "max_joint_velocity cannot be zero. "
-            message += 'Setting to default value np.deg2rad(5).'
-            logger.warning(message)
+            _report_zero_velocity(self.name, 'np.deg2rad(5)')
             self.max_joint_velocity = np.deg2rad(5)
 
     @property
@@ -832,10 +912,7 @@ class LinearJoint(Joint):
         self.joint_torque = 0.0  # [N]
 
         if max_joint_velocity <= 0:
-            message = '[WARN] Joint "{}" '.format(self.name)
-            message += "max_joint_velocity cannot be zero. "
-            message += 'Setting to default value np.pi / 4.0.'
-            logger.warning(message)
+            _report_zero_velocity(self.name, 'np.pi / 4.0')
             self.max_joint_velocity = np.pi / 4.0
 
     @property
