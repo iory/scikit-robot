@@ -162,3 +162,45 @@ class TestTransformURDF(unittest.TestCase):
         finally:
             if os.path.exists(urdf_path):
                 os.unlink(urdf_path)
+
+
+class TestTransformURDFToMacro(unittest.TestCase):
+
+    def _write(self, directory, root_name):
+        urdf = """<?xml version="1.0"?>
+<robot name="test_robot">
+  <link name="{0}"/>
+  <link name="link1"/>
+  <joint name="joint1" type="fixed">
+    <parent link="{0}"/>
+    <child link="link1"/>
+  </joint>
+</robot>""".format(root_name)
+        path = os.path.join(directory, 'robot.urdf')
+        with open(path, 'w') as f:
+            f.write(urdf)
+        return path
+
+    def test_root_link_named_like_default_parent_warns(self):
+        from skrobot.urdf.modularize_urdf import DEFAULT_PARENT_LINK
+        from skrobot.urdf.modularize_urdf import transform_urdf_to_macro
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(tmp, DEFAULT_PARENT_LINK)
+            for no_prefix in (False, True):
+                with self.assertWarnsRegex(UserWarning, 'parent_link'):
+                    xacro_root, _ = transform_urdf_to_macro(
+                        path, DEFAULT_PARENT_LINK, no_prefix)
+                # The output itself is unchanged.
+                self.assertEqual(len(xacro_root), 1)
+
+    def test_other_root_link_does_not_warn(self):
+        import warnings
+
+        from skrobot.urdf.modularize_urdf import transform_urdf_to_macro
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write(tmp, 'base_link')
+            with warnings.catch_warnings():
+                warnings.simplefilter('error')
+                transform_urdf_to_macro(path, 'base_link', False)

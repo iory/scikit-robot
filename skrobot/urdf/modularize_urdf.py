@@ -3,8 +3,13 @@
 import os
 import subprocess
 import tempfile
+import warnings
 
 from lxml import etree
+
+
+# Default value of the generated macro's ``parent_link`` parameter.
+DEFAULT_PARENT_LINK = "world"
 
 
 def add_prefix_to_name(name):
@@ -127,6 +132,16 @@ def transform_urdf_to_macro(input_path, connector_link, no_prefix, macro_name=No
     -------
     tuple[lxml.etree.Element, str]
         Tuple of (xacro_root_element, final_macro_name)
+
+    Warns
+    -----
+    UserWarning
+        If ``connector_link`` has the same name as the default
+        ``parent_link`` (``DEFAULT_PARENT_LINK``).  Instantiating the macro
+        with that default (and, when prefixed, an empty prefix) makes the
+        connector joint join the link to itself.  The output is unchanged;
+        pass a different ``parent_link`` or a non-empty prefix when using
+        the macro, or rename the root link.
     """
     XACRO_NS = "http://ros.org/wiki/xacro"
     NSMAP = {"xacro": XACRO_NS}
@@ -147,9 +162,24 @@ def transform_urdf_to_macro(input_path, connector_link, no_prefix, macro_name=No
     xacro_root = etree.Element("robot", nsmap=NSMAP)
     xacro_root.set("name", robot_name)
 
+    if connector_link == DEFAULT_PARENT_LINK:
+        if no_prefix:
+            when = "unless parent_link is set to another link"
+        else:
+            when = ("when the macro is used with an empty prefix and the "
+                    "default parent_link")
+        warnings.warn(
+            "The root link of {} is named '{}', the same as the macro's "
+            "default parent_link; {}, the connector joint joins '{}' to "
+            "itself and the result is not a valid tree. Rename the root "
+            "link or pass a different parent_link/prefix when instantiating "
+            "the macro.".format(input_path, connector_link, when,
+                                connector_link),
+            UserWarning, stacklevel=2)
+
     # Define macro parameters with default values
     macro_params = [
-        "parent_link:=world",
+        "parent_link:={}".format(DEFAULT_PARENT_LINK),
         "xyz:='0 0 0'",
         "rpy:='0 0 0'"
     ]
