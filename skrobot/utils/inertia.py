@@ -1,11 +1,14 @@
 """Compute URDF link inertials (mass, centre of mass, inertia tensor) from
 meshes, so a generated URDF carries real dynamics instead of placeholders.
 
-The mesh is treated as a uniform-density solid.  Many meshes are NOT
-watertight, which makes trimesh's volume integral unreliable; the mass
-properties therefore fall back to the convex hull (always watertight, a mild
+The mesh is treated as a uniform-density solid.  Vertices are merged first,
+because many exporters write each face with its own copy of the vertices,
+which makes a closed solid look open.  For meshes that are still NOT
+watertight trimesh's volume integral is unreliable; the mass properties
+therefore fall back to the convex hull (always watertight, a mild
 over-estimate) and, failing that, the oriented bounding box -- and the used
-``method`` is reported instead of silently emitting wrong numbers.
+``method`` is reported (and a warning logged) instead of silently emitting
+wrong numbers.
 """
 
 from logging import getLogger
@@ -66,13 +69,40 @@ def _solid_properties(mesh, density):
 
 
 _PROPS_CACHE = {}
+_FALLBACK_WARNED = set()
+
+
+def _warn_fallback(path, mtime, method):
+    """Log once per file version that its mass properties are approximate.
+
+    Parameters
+    ----------
+    path : str
+        Absolute path of the mesh file.
+    mtime : float
+        Modification time of the file, so an edited file warns again.
+    method : str
+        The fallback used, ``'hull'`` or ``'bbox'``.
+    """
+    if (path, mtime) in _FALLBACK_WARNED:
+        return
+    _FALLBACK_WARNED.add((path, mtime))
+    shape = 'convex hull' if method == 'hull' else 'oriented bounding box'
+    logger.warning(
+        'mesh %s is not watertight even after merging vertices; its mass '
+        'properties use the %s (method=%r), which over-estimates the '
+        'volume', path, shape, method)
 
 
 def mesh_mass_properties(mesh_path, density=DEFAULT_DENSITY, scale=1.0):
     """Mass properties of a mesh file treated as a uniform-density solid.
 
-    Non-watertight meshes fall back to the convex hull and then to the
-    oriented bounding box.  Results are cached by
+    Coincident vertices are merged before the watertight test, so a closed
+    solid exported with per-face vertices (common for CAD, COLLADA and glTF
+    writers) is integrated as itself.  Meshes that are still not watertight
+    fall back to the convex hull and then to the oriented bounding box; such a
+    fallback over-estimates the volume and is logged as a warning once per
+    file.  Results are cached by
     ``(path, mtime, density, scale)``: loading plus the watertight checks
     dominate the cost and the result is pose independent, so repeated
     calls for an unchanged file are effectively free.
@@ -112,6 +142,10 @@ def mesh_mass_properties(mesh_path, density=DEFAULT_DENSITY, scale=1.0):
         if mesh is not None and hasattr(mesh, 'vertices') \
                 and len(mesh.vertices):
             mesh = mesh.copy()
+            # Exporters often write every face with its own vertices; merge
+            # them (ignoring normals and UVs, which do not matter for mass)
+            # so that a closed solid is recognised as watertight.
+            mesh.merge_vertices(merge_tex=True, merge_norm=True)
             # Honour the unit the file declares (e.g. COLLADA
             # <unit meter="0.001">), as load_meshes() and Gazebo do;
             # otherwise a millimetre mesh weighs 1e9 times too much.
@@ -140,6 +174,8 @@ def mesh_mass_properties(mesh_path, density=DEFAULT_DENSITY, scale=1.0):
             if props is not None:
                 mass, com, inertia = props
                 result = (mass, com, inertia, method)
+                if method != 'mesh':
+                    _warn_fallback(key[0], key[1], method)
     except Exception as e:  # noqa: BLE001
         logger.debug('mass properties failed for %s (%s)', mesh_path, e)
         result = None

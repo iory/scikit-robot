@@ -67,6 +67,54 @@ class TestMeshMassProperties(unittest.TestCase):
             self.assertIsNotNone(props)
             self.assertEqual(props[3], 'hull')
 
+    def test_unmerged_per_face_vertices_use_the_mesh(self):
+        extents = (0.2, 0.1, 0.05)
+        box = trimesh.creation.box(extents=extents)
+        # Every face keeps its own copies of its vertices, as many exporters
+        # write them; glTF loads them back without merging.
+        soup = box.vertices[box.faces].reshape(-1, 3)
+        mesh = trimesh.Trimesh(vertices=soup,
+                               faces=np.arange(len(soup)).reshape(-1, 3),
+                               process=False)
+        self.assertFalse(mesh.is_watertight)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'unmerged_box.glb')
+            mesh.export(path)
+            loaded = trimesh.load(path, force='mesh')
+            self.assertEqual(len(loaded.vertices), len(soup))
+            self.assertFalse(loaded.is_watertight)
+            props = mesh_mass_properties(path, density=1000.0)
+        self.assertIsNotNone(props)
+        mass, com, inertia, method = props
+        self.assertEqual(method, 'mesh')
+        expected_mass = 1000.0 * np.prod(extents)
+        # glTF stores float32 positions.
+        np.testing.assert_allclose(mass, expected_mass, rtol=1e-6)
+        np.testing.assert_allclose(com, np.zeros(3), atol=1e-9)
+        np.testing.assert_allclose(inertia,
+                                   _box_tensor(expected_mass, extents),
+                                   rtol=1e-6, atol=1e-12)
+
+    def test_open_mesh_fallback_is_warned_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mesh = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+            mesh = trimesh.Trimesh(vertices=mesh.vertices,
+                                   faces=mesh.faces[:-1],
+                                   process=False)
+            path = os.path.join(tmp, 'open_box_warn.stl')
+            mesh.export(path)
+            with self.assertLogs('skrobot.utils.inertia',
+                                 level='WARNING') as logs:
+                props = mesh_mass_properties(path, density=1000.0)
+                # A second density is a new cache entry but not a new
+                # warning for the same file.
+                mesh_mass_properties(path, density=2000.0)
+            self.assertEqual(props[3], 'hull')
+            self.assertEqual(len(logs.records), 1)
+            message = logs.records[0].getMessage()
+            self.assertIn(os.path.abspath(path), message)
+            self.assertIn('hull', message)
+
     def test_declared_unit_and_per_axis_scale(self):
         with tempfile.TemporaryDirectory() as tmp:
             # A 100 x 200 x 300 box in a COLLADA file that declares mm.
