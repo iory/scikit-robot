@@ -137,6 +137,65 @@ class TestUrdfToUsd(unittest.TestCase):
         # USD angular targets are in DEGREES
         self.assertAlmostEqual(float(target), np.rad2deg(0.5), places=3)
 
+    def test_home_positions_pose_the_links_and_joint_state(self):
+        # The stage opens in the home pose: every link's transform is the
+        # forward kinematics at those angles, and each joint's initial state
+        # says so, so nothing has to be simulated to see the pose.
+        from skrobot.models.urdf import RobotModelFromURDF
+        home = {'lbr_iiwa_with_wsg50__J1': 0.5,
+                'lbr_iiwa_with_wsg50__J3': -0.7}
+        stage = urdf_to_usd(KUKA_URDF,
+                            os.path.join(self.tmpdir, 'kuka_home_pose.usda'),
+                            home_positions=home)
+        robot = RobotModelFromURDF(urdf_file=KUKA_URDF)
+        for name, q in home.items():
+            getattr(robot, name).joint_angle(q)
+
+        def world(stage, name):
+            prim = stage.GetPrimAtPath('/robot/' + name)
+            self.assertTrue(prim.IsValid(), name)
+            return np.array(UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(
+                Usd.TimeCode.Default())).T
+
+        moved = 0
+        for link in robot.link_list:
+            m = world(stage, link.name)
+            np.testing.assert_allclose(m, link.worldcoords().T(), atol=1e-6,
+                                       err_msg=link.name)
+            moved += not np.allclose(m, world(self.stage, link.name), atol=1e-6)
+        # the links past J1 differ from the zero-pose stage
+        self.assertGreater(moved, 0)
+        for name, q in home.items():
+            j = stage.GetPrimAtPath('/robot/joints/' + name)
+            self.assertIn('PhysicsJointStateAPI:angular',
+                          j.GetPrimTypeInfo().GetAppliedAPISchemas())
+            self.assertAlmostEqual(
+                j.GetAttribute('state:angular:physics:position').Get(),
+                np.rad2deg(q), places=3)
+            self.assertEqual(
+                j.GetAttribute('state:angular:physics:velocity').Get(), 0.0)
+
+    def test_mesh_prims_record_their_source_mesh(self):
+        from skrobot.export.usd import SOURCE_MESH_KEY
+        from skrobot.utils.urdf import URDF
+        urdf = URDF.load(KUKA_URDF)
+        written = set()
+        for link in urdf.links:
+            for vis in link.visuals:
+                if vis.geometry.mesh is not None:
+                    written.add(vis.geometry.mesh.filename)
+        self.assertGreater(len(written), 0)
+        recorded = set()
+        for prim in self.stage.Traverse():
+            if prim.GetTypeName() != 'Mesh':
+                continue
+            source = prim.GetCustomDataByKey(SOURCE_MESH_KEY)
+            if prim.GetName().startswith('visual_'):
+                # every visual mesh prim says which <mesh filename> it is
+                self.assertIsNotNone(source, prim.GetPath())
+                recorded.add(source)
+        self.assertEqual(recorded, written)
+
     def test_mobile_base_travel_limit(self):
         def limits(stage, name):
             j = UsdPhysics.PrismaticJoint(

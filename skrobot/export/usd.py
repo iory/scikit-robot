@@ -13,6 +13,9 @@ meshes, and
 revolute/prismatic/fixed joints (limits + position drives). A fixed joint welds
 the base to the world.
 
+Every mesh prim (visual and collision) records the URDF ``<mesh filename>`` it
+came from in its customData under ``skrobot:sourceMesh``.
+
 USD authoring only needs ``usd-core`` (pip), so this runs anywhere -- author the
 USD on a laptop, load it in Isaac Sim on a GPU box. Entry point: :func:`urdf_to_usd`.
 """
@@ -76,24 +79,6 @@ def _align_z_to(axis):
     return rotation_matrix_z_to_axis(a)
 
 
-def _world_transforms(urdf):
-    """World transform of every link at the zero configuration (FK over joint
-    origins from the base)."""
-    children = {}
-    for j in urdf.joints:
-        children.setdefault(j.parent, []).append(j)
-    world = {urdf.base_link.name: np.eye(4)}
-
-    def recurse(link_name):
-        for j in children.get(link_name, []):
-            world[j.child] = (
-                world[link_name] @ _joint_child_pose(j)
-            )
-            recurse(j.child)
-    recurse(urdf.base_link.name)
-    return world
-
-
 def _joint_child_pose(joint, cfg=None):
     axis = np.asarray(getattr(joint, "axis", [0, 0, 1]), dtype=float)
     if joint.joint_type in ("revolute", "continuous") and np.linalg.norm(axis) < 1e-9:
@@ -103,8 +88,9 @@ def _joint_child_pose(joint, cfg=None):
 
 def _fk_at(urdf, cfg):
     """World transform of every link with joint configuration ``cfg`` applied
-    (name -> angle[rad]/displacement[m]). Like ``_world_transforms`` but at a
-    non-zero pose, so gravity torques are evaluated at the resting (home) pose."""
+    (name -> angle[rad]/displacement[m]); joints missing from ``cfg`` sit at
+    zero. Used for the link poses the stage is written in and for the gravity
+    torques the drive gains are sized by, both at the home pose."""
     cfg = dict(cfg or {})
     children = {}
     for j in urdf.joints:
@@ -465,9 +451,11 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
         URDF importer default; precise self-collision is handled one layer up
         (axon_safety), not by the physics engine.
     home_positions : dict[str, float] or None
-        Per-joint target angle (radians for revolute, metres for prismatic) that
-        each joint's position drive holds. Defaults to 0 for any joint not
-        listed. Use a collision-free reference pose here: the zero configuration
+        Per-joint home position (radians for revolute, metres for prismatic).
+        Defaults to 0 for any joint not listed. The links are written in this
+        pose, each joint's initial state (``PhysicsJointStateAPI``) is set to
+        it and its position drive holds it, so the stage opens -- and renders
+        without simulating -- in the pose it rests in. Use a collision-free reference pose here: the zero configuration
         of many robots self-collides, and although self-collision is disabled in
         PhysX the links still visibly interpenetrate at zero. Driving to a
         reset pose gives a clean, collision-free resting posture.
@@ -513,7 +501,9 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
     if isinstance(urdf, str):
         urdf = URDF.load(urdf)
 
-    world = _world_transforms(urdf)
+    # Links are posed at the home configuration, so the file opens (and renders
+    # without simulating) in the pose its drives hold, not at all-zero joints.
+    world = _fk_at(urdf, home_positions)
 
     stage = Usd.Stage.CreateNew(out_path)
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
@@ -834,6 +824,19 @@ def _visual_rgb(vc):
     return [_srgb_to_linear(float(c)) for c in _col[:3]]
 
 
+SOURCE_MESH_KEY = "skrobot:sourceMesh"
+
+
+def _record_source_mesh(prim, mesh_geometry):
+    """Keep the URDF ``<mesh filename>`` (as written, e.g. ``package://...``) in
+    the prim's customData under :data:`SOURCE_MESH_KEY`: prim names are only
+    ``visual_<i>_<sub>``, so without it a downstream tool cannot tell which mesh
+    a prim came from (to rebind a material or swap the geometry)."""
+    filename = getattr(mesh_geometry, "filename", None)
+    if filename:
+        prim.SetCustomDataByKey(SOURCE_MESH_KEY, str(filename))
+
+
 def _emit_one(stage, UsdGeom, UsdPhysics, Gf, Vt, link_path, vc, index, collision,
               decompose=False, coacd_params=None, link_name=None):
     geom = getattr(vc, "geometry", None)
@@ -930,6 +933,7 @@ def _emit_one(stage, UsdGeom, UsdPhysics, Gf, Vt, link_path, vc, index, collisio
             mesh.CreateFaceVertexCountsAttr(Vt.IntArray(counts))
             mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(idx))
             mesh.AddTransformOp().Set(_mat_to_gf(None, origin))
+            _record_source_mesh(mesh.GetPrim(), geom.mesh)
             UsdGeom.Imageable(mesh).MakeInvisible()  # collider is not rendered
             UsdPhysics.CollisionAPI.Apply(mesh.GetPrim())
             mc = UsdPhysics.MeshCollisionAPI.Apply(mesh.GetPrim())
@@ -982,6 +986,7 @@ def _emit_one(stage, UsdGeom, UsdPhysics, Gf, Vt, link_path, vc, index, collisio
         mesh.CreateFaceVertexCountsAttr(Vt.IntArray(counts))
         mesh.CreateFaceVertexIndicesAttr(Vt.IntArray(idx))
         mesh.AddTransformOp().Set(_mat_to_gf(None, origin))
+        _record_source_mesh(mesh.GetPrim(), geom.mesh)
         urdf_rgb = None if own else visual_rgb
         lin = None
         if urdf_rgb is not None:
@@ -1173,6 +1178,18 @@ def _emit_joint(stage, UsdPhysics, Gf, Sdf, joint, prim_name, link_path,
     drive.CreateDampingAttr(float(damping))
     target = float(np.degrees(home)) if angular else float(home)
     drive.CreateTargetPositionAttr(target)
+    # The joint starts where its drive holds it, matching the link poses the
+    # stage is written in. PhysicsJointStateAPI is a PhysX schema absent from
+    # pip usd-core, so it is applied by name (as PhysxArticulationAPI above);
+    # its position is in the drive's units, degrees for an angular joint.
+    instance = "angular" if angular else "linear"
+    j.GetPrim().AddAppliedSchema("PhysicsJointStateAPI:" + instance)
+    j.GetPrim().CreateAttribute(
+        "state:{}:physics:position".format(instance),
+        Sdf.ValueTypeNames.Float).Set(target)
+    j.GetPrim().CreateAttribute(
+        "state:{}:physics:velocity".format(instance),
+        Sdf.ValueTypeNames.Float).Set(0.0)
 
     # Joint armature (reflected motor/rotor inertia) is summed into the
     # joint-space inertia. It is essential for stable position drives on light

@@ -56,7 +56,9 @@ Examples:
                              'scaling them by each joint\'s gravity load')
     parser.add_argument('--home', action='append', default=[],
                         metavar='JOINT=VALUE',
-                        help='Drive target of a joint (rad or m); repeatable')
+                        help='Home position of a joint (rad or m): the links are written '
+                             'in this pose, the joint starts there and its '
+                             'drive holds it; repeatable')
     decompose = parser.add_mutually_exclusive_group()
     decompose.add_argument('--decompose', action='store_true',
                            help='CoACD-decompose every concave link\'s collision '
