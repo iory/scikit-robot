@@ -37,6 +37,43 @@ install_timeout=${APT_INSTALL_TIMEOUT:-1200}
 apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
 ubuntu_re='mirror\+file:[^ ]+|https?://[^ ]*(archive|security)\.ubuntu\.com/ubuntu/?'
 
+# Some ubuntu-26.04 runners (image 20261207.23.1 on AWS) boot with an empty
+# /etc/apt/sources.list.d/ubuntu.sources, so `apt-get update` reads only
+# packages.microsoft.com and every install fails as "Unable to locate
+# package" without contacting an Ubuntu mirror at all:
+# https://github.com/actions/runner-images/issues/15501
+# Writing the deb822 source again is the workaround given there. It is
+# written only when the file is present but empty, and only on amd64, where
+# the Ubuntu archive (rather than ports.ubuntu.com) serves the packages.
+deb822=/etc/apt/sources.list.d/ubuntu.sources
+if [ -f "$deb822" ] && [ ! -s "$deb822" ] \
+   && [ "$(dpkg --print-architecture)" = amd64 ]; then
+  codename=$(. /etc/os-release && echo "${VERSION_CODENAME:-}")
+  if [ -z "$codename" ]; then
+    echo "::error::$deb822 is empty and /etc/os-release has no VERSION_CODENAME to rebuild it from"
+    exit 1
+  fi
+  if [ -s /etc/apt/apt-mirrors.txt ]; then
+    archive_uri=mirror+file:/etc/apt/apt-mirrors.txt
+  else
+    archive_uri=http://azure.archive.ubuntu.com/ubuntu/
+  fi
+  echo "::warning::$deb822 is empty (actions/runner-images#15501); rewriting it for $codename from $archive_uri"
+  "${sudo[@]}" tee "$deb822" > /dev/null <<EOF
+Types: deb
+URIs: $archive_uri
+Suites: $codename $codename-updates $codename-backports
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+Types: deb
+URIs: http://security.ubuntu.com/ubuntu/
+Suites: $codename-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+fi
+
 sources=()
 for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
   [ -f "$f" ] && grep -qE "$ubuntu_re" "$f" && sources+=("$f")
