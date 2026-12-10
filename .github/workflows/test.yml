@@ -98,6 +98,10 @@ jobs:
         cache-dependency-glob: pyproject.toml
         cache-suffix: ${{ github.job }}
         prune-cache: true
+        # Only main (push, cron, dispatch) saves caches; a pull request
+        # restores main's. Caches saved from a PR are scoped to it, and each
+        # PR saving its own set would push the repository past its limit.
+        save-cache: ${{ github.event_name != 'pull_request' }}
     - name: Install dependencies
       run: |
         uv pip install --system .\[all\]
@@ -196,6 +200,10 @@ jobs:
         cache-dependency-glob: pyproject.toml
         cache-suffix: ${{ github.job }}
         prune-cache: true
+        # Only main (push, cron, dispatch) saves caches; a pull request
+        # restores main's. Caches saved from a PR are scoped to it, and each
+        # PR saving its own set would push the repository past its limit.
+        save-cache: ${{ github.event_name != 'pull_request' }}
     - name: Wait for apt-get lock
       run: |
         while sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
@@ -544,6 +552,10 @@ jobs:
         cache-dependency-glob: pyproject.toml
         cache-suffix: ${{ github.job }}
         prune-cache: true
+        # Only main (push, cron, dispatch) saves caches; a pull request
+        # restores main's. Caches saved from a PR are scoped to it, and each
+        # PR saving its own set would push the repository past its limit.
+        save-cache: ${{ github.event_name != 'pull_request' }}
     - name: Install Pytest
       run: |
         uv pip install --system --upgrade pip setuptools wheel
