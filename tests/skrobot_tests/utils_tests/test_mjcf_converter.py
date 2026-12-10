@@ -802,3 +802,53 @@ class TestPositionActuatorDamping(unittest.TestCase):
         self.assertTrue(np.all(np.isfinite(data.qpos)))
         self.assertLess(abs(data.qpos[0]), 0.05)
         self.assertLess(abs(data.qvel[0]), 1e-3)
+
+
+class TestZeroWidthRange(unittest.TestCase):
+    """A URDF joint with ``lower == upper`` stays locked in MuJoCo.
+
+    MuJoCo reads ``range="a a"`` as an unlimited joint, so writing the URDF
+    range verbatim would let a locked joint turn freely under gravity.
+    """
+
+    LOCKED = 0.4
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.urdf = os.path.join(self.tmpdir, 'locked.urdf')
+        with open(self.urdf, 'w') as f:
+            f.write(_LIGHT_LINK_URDF.replace(
+                'lower="-1.5" upper="1.5"',
+                'lower="{0}" upper="{0}"'.format(self.LOCKED)))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _model(self, **kwargs):
+        try:
+            import mujoco
+        except ImportError:
+            self.skipTest('mujoco not installed')
+        out_path = os.path.join(self.tmpdir, 'locked.xml')
+        urdf_to_mjcf(self.urdf, out_path, add_ground=False, **kwargs)
+        return mujoco, mujoco.MjModel.from_xml_path(out_path)
+
+    def test_joint_and_actuator_stay_limited_at_the_locked_value(self):
+        _mujoco, model = self._model()
+        self.assertEqual(model.njnt, 1)
+        self.assertEqual(int(model.jnt_limited[0]), 1)
+        lower, upper = model.jnt_range[0]
+        self.assertLess(lower, self.LOCKED)
+        self.assertGreater(upper, self.LOCKED)
+        self.assertLess(upper - lower, 1e-4)
+        self.assertEqual(int(model.actuator_ctrllimited[0]), 1)
+        np.testing.assert_allclose(model.actuator_ctrlrange[0],
+                                   model.jnt_range[0])
+
+    def test_locked_joint_does_not_fall_under_gravity(self):
+        mujoco, model = self._model(add_position_actuators=False)
+        data = mujoco.MjData(model)
+        data.qpos[0] = self.LOCKED
+        for _ in range(2000):
+            mujoco.mj_step(model, data)
+        self.assertLess(abs(data.qpos[0] - self.LOCKED), 0.01)

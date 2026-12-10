@@ -52,6 +52,34 @@ def _fmt(values):
     return " ".join("{:.9g}".format(float(v)) for v in np.ravel(values))
 
 
+# Half width of the range written for a URDF joint whose lower == upper.
+# MuJoCo has no zero-width limit: ``range="a a"`` compiles as an unlimited
+# joint and ``limited="true"`` with it is a compile error.  The bound is also
+# scaled with |a| so that it survives the 9 significant digits of ``_fmt``.
+ZERO_WIDTH_RANGE_HALF_WIDTH = 1e-6
+
+
+def _position_range(joint):
+    """MJCF ``(lower, upper)`` for a URDF joint's position limit, or None.
+
+    None for a continuous joint and for a limit without both bounds (the
+    joint is then unlimited).  A zero-width URDF range (``lower == upper``,
+    a locked joint -- also what a revolute/prismatic joint without
+    ``<limit>`` is loaded as) is widened symmetrically by
+    :data:`ZERO_WIDTH_RANGE_HALF_WIDTH` so that MuJoCo keeps it limited at
+    that position instead of letting it turn freely.
+    """
+    limit = getattr(joint, "limit", None)
+    if joint.joint_type == "continuous" or limit is None \
+            or limit.lower is None or limit.upper is None:
+        return None
+    lower, upper = float(limit.lower), float(limit.upper)
+    if lower == upper:
+        half = ZERO_WIDTH_RANGE_HALF_WIDTH * max(1.0, abs(lower))
+        return lower - half, upper + half
+    return lower, upper
+
+
 class _MeshAssets:
     """Collects unique meshes, exports them to STL (OBJ when textured), and
     hands out asset names."""
@@ -539,9 +567,14 @@ def _emit_body(link, joint_from_parent, urdf, assets, children_map,
         else:
             j["type"] = "hinge"
         limit = getattr(joint_from_parent, "limit", None)
-        if jt != "continuous" and limit is not None and \
-                limit.lower is not None and limit.upper is not None:
-            j["range"] = _fmt([limit.lower, limit.upper])
+        position_range = _position_range(joint_from_parent)
+        if position_range is not None:
+            j["range"] = _fmt(position_range)
+            if limit.lower == limit.upper:
+                logger.warning(
+                    "Joint %s has a zero-width range (lower == upper == %g); "
+                    "it is kept at that position with range %s",
+                    joint_from_parent.name, limit.lower, j["range"])
         if backemf_damping:
             damping = _backemf_damping(limit)
             if damping is not None:
@@ -916,8 +949,7 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
         act = ET.SubElement(root, "actuator")
         for j in actuated:
             limit = getattr(j, "limit", None)
-            has_pos_range = (j.joint_type != "continuous" and limit is not None
-                             and limit.lower is not None and limit.upper is not None)
+            position_range = _position_range(j)
             a = {"name": j.name + "_act", "joint": j.name}
             effort = getattr(limit, "effort", None) if limit is not None else None
             if actuator_type == "velocity":
@@ -936,8 +968,8 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
                 a["kp"] = "{:.9g}".format(actuator_kp)
                 if actuator_kv:
                     a["kv"] = "{:.9g}".format(actuator_kv)
-                if has_pos_range:
-                    a["ctrlrange"] = _fmt([limit.lower, limit.upper])
+                if position_range is not None:
+                    a["ctrlrange"] = _fmt(position_range)
                 # Cap the torque a position servo can apply to the real motor's
                 # effort limit, so an RL policy cannot exploit unbounded torque
                 # (the classic "small humanoid learns to fly" failure).
