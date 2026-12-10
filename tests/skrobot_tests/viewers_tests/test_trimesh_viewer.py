@@ -105,3 +105,37 @@ class TestTrimeshSceneViewerSaveImage(unittest.TestCase):
             self.assertGreater(stats['size'], 0, msg=msg)
             self.assertEqual(stats['shape'][:2], [240, 320], msg=msg)
             self.assertGreater(stats['fraction'], 0.02, msg=msg)
+
+    def test_save_image_raises_before_show(self):
+        script = textwrap.dedent(
+            """
+            import json
+            import os
+            import sys
+
+            sys.path.insert(0, {repo_root!r})
+            from skrobot.viewers import TrimeshSceneViewer
+
+            viewer = TrimeshSceneViewer(resolution=(160, 120))
+            try:
+                viewer.save_image(os.devnull)
+            except RuntimeError as exc:
+                payload = {{'raised': True, 'message': str(exc)}}
+            else:
+                payload = {{'raised': False, 'message': ''}}
+            print('TRIMESH_SAVE_IMAGE_ERROR=' + json.dumps(payload))
+            sys.stdout.flush()
+            os._exit(0)
+            """.format(repo_root=str(_repo_root())))
+        proc = self._run_capture_script(script)
+        msg = 'returncode: {}\nstdout:\n{}\nstderr:\n{}'.format(
+            proc.returncode, proc.stdout, proc.stderr)
+        self.assertEqual(proc.returncode, 0, msg=msg)
+        lines = [
+            line for line in proc.stdout.splitlines()
+            if line.startswith('TRIMESH_SAVE_IMAGE_ERROR=')
+        ]
+        self.assertTrue(lines, msg=msg)
+        payload = json.loads(lines[-1].split('=', 1)[1])
+        self.assertTrue(payload['raised'], msg=msg)
+        self.assertIn('show()', payload['message'], msg=msg)
