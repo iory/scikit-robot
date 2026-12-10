@@ -208,6 +208,19 @@ class TestGenerators(unittest.TestCase):
         self.assertIn('<param name="max">1.5</param>', xacro)
         self.assertIn('<param name="initial_value">0</param>', xacro)
 
+    def test_ros2_control_xacro_is_an_includable_document(self):
+        import xml.etree.ElementTree as ET
+
+        from skrobot.urdf.ros_config.gazebo_generator import generate_ros2_control_xacro
+        xacro = generate_ros2_control_xacro(
+            parse_urdf_content(_URDF)['joints'])
+        # xacro:include parses the file as one XML document; two sibling
+        # top-level elements are rejected ("junk after document element")
+        root = ET.fromstring(xacro)
+        self.assertEqual(root.tag, 'robot')
+        self.assertEqual([child.tag for child in root],
+                         ['ros2_control', 'gazebo'])
+
     def test_controllers_yaml_is_loadable_by_ros2_control(self):
         import yaml
         cfg = yaml.safe_load(generate_controllers_yaml(
