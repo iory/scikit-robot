@@ -294,7 +294,7 @@ Available options:
      - Description
      - Default
    * - ``--robot``
-     - Built-in robot (pr2, panda, fetch, r8, nextage, tycoon)
+     - Built-in robot (pr2, panda, fetch, r8, nextage, tycoon, differential_wrist, aero, jedy)
      - pr2
    * - ``--urdf``
      - Path to custom URDF file

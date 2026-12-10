@@ -20,7 +20,7 @@ Assumptions
   supporting hand and move the swing hand to its next wall target.
 
 The URDF + meshes are fetched on first use via
-``skrobot.models.Griphis`` (downloaded to ``~/.skrobot/griphis_description/``),
+``skrobot.models.Griphis`` (downloaded to ``~/.cache/skrobot/griphis_description/``),
 which also attaches ``gripper_1_end_coords`` / ``gripper_2_end_coords`` at
 the centroid of each gripper's four nail tips with +X pointing forward.
 """

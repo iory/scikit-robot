@@ -110,7 +110,7 @@ Converts monolithic URDF files into reusable xacro macros:
 
    skr modularize-urdf robot.urdf \
        --output robot_modular.xacro \
-       --prefix myrobot
+       --macro-name myrobot
 
 **change-urdf-root**
 
@@ -132,7 +132,7 @@ Reconfigures URDF hierarchical structures:
 Optimizes 3D meshes:
 
 - Texture-preserving decimation
-- Format conversion (STL, OBJ, DAE, PLY)
+- Format conversion (DAE, STL, GLB)
 - Batch processing
 - Quality control
 
@@ -140,7 +140,7 @@ Optimizes 3D meshes:
 
    skr convert-urdf-mesh robot.urdf \
        --output optimized_robot.urdf \
-       --quality 0.5
+       --target-triangles 5000
 
 **visualize-urdf**
 

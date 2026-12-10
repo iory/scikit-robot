@@ -131,7 +131,7 @@ Modularize URDF files by breaking them into reusable components.
 
 .. code-block:: bash
 
-   skr modularize-urdf robot.urdf --output modular_robot.urdf
+   skr modularize-urdf robot.urdf --output modular_robot.xacro
 
 urdf-hash
 ~~~~~~~~~
@@ -187,7 +187,8 @@ No LLM or API keys required - uses only URDF structure and geometry.
 Backward Compatibility
 ----------------------
 
-For backward compatibility, all original individual commands are still available:
+For backward compatibility, the original individual commands are still available
+for the following subcommands (the others are only reachable through ``skr``):
 
 .. code-block:: bash
 
@@ -196,11 +197,15 @@ For backward compatibility, all original individual commands are still available
    convert-urdf-mesh robot.urdf --output converted.urdf
    change-urdf-root robot.urdf new_root output.urdf
    reparent-urdf robot.urdf output.urdf --move camera_link:head_link
-   modularize-urdf robot.urdf --output modular.urdf
+   modularize-urdf robot.urdf --output modular.xacro
    urdf-hash robot.urdf
    visualize-mesh mesh_file.stl
    convert-wheel-collision robot.urdf --output converted.urdf
-   generate-robot-class robot.urdf --output MyRobot.py
+   urdf-tree robot.urdf
+   convert-urdf-to-mjcf robot.urdf
+   convert-urdf-to-usd robot.urdf
+   convert-urdf-for-gazebo robot.urdf
+   canonicalize-urdf robot.urdf
 
 Getting Help
 ------------
@@ -228,7 +233,7 @@ Visualizing a Robot Model
 .. code-block:: bash
 
    # Download a sample robot model and visualize it
-   skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer trimesh
+   skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer trimesh
 
 Converting Mesh Formats
 ~~~~~~~~~~~~~~~~~~~~~~~~

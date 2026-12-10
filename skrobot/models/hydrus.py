@@ -37,7 +37,7 @@ class Hydrus(RobotModelFromURDF):
         robot.arm.inverse_kinematics(target_coords, rotation_axis=False)
 
     The URDF and meshes are fetched on first use and cached under
-    ``~/.skrobot/hydrus_description/``.
+    ``~/.cache/skrobot/hydrus_description/``.
 
     Notes
     -----

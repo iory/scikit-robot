@@ -447,8 +447,8 @@ def convex_decomposition_cached(mesh, quality='balanced', cache_dir=None,
         Preset name, one of ``COACD_PRESETS`` keys ('balanced' or 'fine').
     cache_dir : str or os.PathLike or None, optional
         Directory holding the cache.  Defaults to ``convex_decomposition``
-        inside the skrobot cache directory (``~/.skrobot``, or
-        ``SKROBOT_CACHE_DIR`` if set).
+        inside the skrobot cache directory (``SKROBOT_CACHE_DIR`` if set, else
+        ``$XDG_CACHE_HOME/skrobot``, i.e. ``~/.cache/skrobot``).
     **params
         Explicit CoACD parameters overriding the preset, forwarded to
         :func:`convex_decomposition`.  The key is built from the *effective*

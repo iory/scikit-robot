@@ -207,7 +207,7 @@ Models Don't Load
 If models fail to load:
 
 1. Check internet connection (first run downloads models)
-2. Verify cache directory: ``~/.skrobot/``
+2. Verify cache directory: ``~/.cache/skrobot/`` (or ``$SKROBOT_CACHE_DIR`` if set)
 3. Try clearing cache and re-running
 
 Viewer Crashes
