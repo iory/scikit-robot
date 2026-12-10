@@ -67,6 +67,10 @@ class TrimeshSceneViewer(trimesh.viewer.SceneViewer, _InteractiveViewerMixin):
     # Class variable to hold the single instance of the class.
     _instance = None
     _version_warning_issued = False
+    # save_image(): seconds to wait for the viewer thread to write the image,
+    # and how often to retry while the window is still being created.
+    _save_image_timeout = 10.0
+    _save_image_retry_interval = 1 / 30.0
 
     def __init__(self, resolution=None, update_interval=1 / 30.0, title=None):
         if getattr(self, '_initialized', False):
@@ -75,6 +79,8 @@ class TrimeshSceneViewer(trimesh.viewer.SceneViewer, _InteractiveViewerMixin):
             resolution = (640, 480)
 
         self.thread = None
+        # Set once the pyglet window and its GL context exist.
+        self._window_ready = False
 
         self._links = collections.OrderedDict()
 
@@ -112,6 +118,7 @@ class TrimeshSceneViewer(trimesh.viewer.SceneViewer, _InteractiveViewerMixin):
         if compat_platform == 'darwin':
             super(TrimeshSceneViewer, self).__init__(**self._kwargs)
             self._is_active = True
+            self._window_ready = True
             init_loop = 30
             for _ in range(init_loop):
                 _redraw_all_windows()
@@ -126,6 +133,7 @@ class TrimeshSceneViewer(trimesh.viewer.SceneViewer, _InteractiveViewerMixin):
             try:
                 super(TrimeshSceneViewer, self).__init__(**self._kwargs)
                 self._is_active = True
+                self._window_ready = True
             except pyglet.canvas.xlib.NoSuchDisplayException:
                 print('No display found. Viewer is disabled.')
                 self.has_exit = True
@@ -263,15 +271,81 @@ class TrimeshSceneViewer(trimesh.viewer.SceneViewer, _InteractiveViewerMixin):
                 )
 
     def save_image(self, file_obj):
-        # Force a redraw so the freshly rendered frame is captured. on_draw
-        # skips rendering when self._redraw is False, so without this the
-        # buffer read back below could contain a stale frame.
-        self._redraw = True
-        self.switch_to()
-        self.dispatch_events()
-        self.dispatch_event('on_draw')
-        self.flip()
-        return super(TrimeshSceneViewer, self).save_image(file_obj)
+        """Render the current scene and write it to ``file_obj`` as PNG.
+
+        Parameters
+        ----------
+        file_obj : str or file-like
+            Destination path or writable binary file handle.
+
+        Returns
+        -------
+        file_obj : str or file-like
+            The ``file_obj`` that was written.
+
+        Raises
+        ------
+        RuntimeError
+            If the viewer is not running, or the capture does not finish
+            within ``_save_image_timeout`` seconds.
+        """
+        if compat_platform == 'darwin':
+            # On macOS the window lives on the calling (main) thread.
+            # Force a redraw so the freshly rendered frame is captured:
+            # on_draw skips rendering when self._redraw is False, so without
+            # this the buffer read back below could contain a stale frame.
+            self._redraw = True
+            self.switch_to()
+            self.dispatch_events()
+            self.dispatch_event('on_draw')
+            self.flip()
+            return super(TrimeshSceneViewer, self).save_image(file_obj)
+
+        # Elsewhere the window and its GL context belong to the viewer
+        # thread started by show(). Reading the color buffer from any other
+        # thread yields an empty (0x0) buffer, or crashes inside OpenGL
+        # (issue #241), so the capture is scheduled onto that thread.
+        if self.thread is None or not self.thread.is_alive():
+            raise RuntimeError(
+                'TrimeshSceneViewer event loop is not running. '
+                'Call show() before save_image().')
+
+        capture_done = threading.Event()
+        capture_state = {'error': None}
+
+        def _capture_on_viewer_thread(_dt):
+            if getattr(self, 'has_exit', False):
+                capture_state['error'] = RuntimeError(
+                    'TrimeshSceneViewer was closed before image capture.')
+                capture_done.set()
+                return
+            if not self._window_ready:
+                # show() returned before the window finished initializing.
+                pyglet.clock.schedule_once(
+                    _capture_on_viewer_thread, self._save_image_retry_interval)
+                return
+            try:
+                self.switch_to()
+                self._redraw = True
+                self.on_draw()
+                # Read the back buffer just drawn, before the swap.
+                super(TrimeshSceneViewer, self).save_image(file_obj)
+                self.flip()
+            except Exception as exc:
+                capture_state['error'] = exc
+            finally:
+                capture_done.set()
+
+        pyglet.clock.schedule_once(_capture_on_viewer_thread, 0.0)
+        if not capture_done.wait(timeout=self._save_image_timeout):
+            raise RuntimeError(
+                'Timed out waiting for TrimeshSceneViewer image capture. '
+                'Ensure the viewer is still running.')
+        if capture_state['error'] is not None:
+            raise RuntimeError(
+                'TrimeshSceneViewer failed to capture image on the viewer '
+                'thread.') from capture_state['error']
+        return file_obj
 
     def on_close(self):
         """Handle window close event by setting is_active to False."""
