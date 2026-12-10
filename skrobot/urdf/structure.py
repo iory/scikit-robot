@@ -25,6 +25,7 @@ Examples
 >>> print(kinematic_tree(PR2(), collapse_fixed=True))
 """
 
+import math
 import os
 import xml.etree.ElementTree as ET
 
@@ -148,6 +149,16 @@ def _axis_tuple(axis):
     return tuple(values)
 
 
+def _float_or_none(text):
+    """``text`` as a float, or None when it is absent or not a number."""
+    if text is None:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
 def _parse_urdf_root(source):
     """Parse ``source`` into the ``<robot>`` element it describes.
 
@@ -201,20 +212,20 @@ def _structure_from_root(root):
         child = child_elem.attrib.get('link') if child_elem is not None \
             else None
 
+        # A malformed value is left as None here; validate_urdf_structure
+        # with parser_rules=True reports it.
         axis = None
         axis_elem = joint.find('axis')
-        if axis_elem is not None and axis_elem.attrib.get('xyz'):
+        if axis_elem is not None and axis_elem.attrib.get('xyz') \
+                and _vector3_error(axis_elem.attrib['xyz']) is None:
             axis = _axis_tuple(axis_elem.attrib['xyz'].split())
 
         velocity = lower = upper = None
         limit_elem = joint.find('limit')
         if limit_elem is not None:
-            if limit_elem.attrib.get('velocity') is not None:
-                velocity = float(limit_elem.attrib['velocity'])
-            if limit_elem.attrib.get('lower') is not None:
-                lower = float(limit_elem.attrib['lower'])
-            if limit_elem.attrib.get('upper') is not None:
-                upper = float(limit_elem.attrib['upper'])
+            velocity = _float_or_none(limit_elem.attrib.get('velocity'))
+            lower = _float_or_none(limit_elem.attrib.get('lower'))
+            upper = _float_or_none(limit_elem.attrib.get('upper'))
 
         joints.append(JointInfo(
             joint_name, joint_type, parent, child,
@@ -441,7 +452,175 @@ def _detect_cycles(structure):
         return []
 
 
-def validate_urdf_structure(source, verbose=False):
+URDF_JOINT_TYPES = ('revolute', 'continuous', 'prismatic', 'fixed',
+                    'floating', 'planar')
+
+# Attributes the URDF parser (urdfdom) reads as a double, per joint child
+# element.  A value that is not a finite number makes it reject the file.
+_JOINT_DOUBLE_ATTRIBUTES = (
+    ('limit', ('lower', 'upper', 'effort', 'velocity')),
+    ('safety_controller', ('soft_lower_limit', 'soft_upper_limit',
+                           'k_position', 'k_velocity')),
+    ('dynamics', ('damping', 'friction')),
+    ('calibration', ('rising', 'falling')),
+    ('mimic', ('multiplier', 'offset')),
+)
+
+# Attributes the URDF parser requires on a joint child element.
+_JOINT_REQUIRED_ATTRIBUTES = (
+    ('limit', ('effort', 'velocity')),
+    ('safety_controller', ('k_velocity',)),
+    ('mimic', ('joint',)),
+)
+
+
+def _is_urdf_double(text):
+    """Whether ``text`` is a value the URDF parser accepts as a double.
+
+    The parser rejects ``nan`` and ``inf`` as well as non-numbers.
+    """
+    try:
+        value = float(text)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(value)
+
+
+def _vector3_error(text):
+    """Why ``text`` is not a vector of three doubles, or None."""
+    values = text.split()
+    if len(values) != 3:
+        return 'has {} values, 3 expected'.format(len(values))
+    bad = [value for value in values if not _is_urdf_double(value)]
+    if bad:
+        return 'has a value that is not a finite number ({})'.format(bad[0])
+    return None
+
+
+def _origin_errors(element, where):
+    """Errors in the ``<origin>`` of ``element``, described as ``where``."""
+    errors = []
+    origin = element.find('origin')
+    if origin is None:
+        return errors
+    for attribute in ('xyz', 'rpy'):
+        text = origin.attrib.get(attribute)
+        if text is None:
+            continue
+        reason = _vector3_error(text)
+        if reason is not None:
+            errors.append('{} origin {} "{}" {}'.format(
+                where, attribute, text, reason))
+    return errors
+
+
+def _link_number_errors(link):
+    """Errors for values of ``link`` that must be finite numbers."""
+    name = link.attrib.get('name')
+    where = "Link '{}'".format(name)
+    errors = []
+    inertial = link.find('inertial')
+    if inertial is not None:
+        errors.extend(_origin_errors(inertial, where + ' inertial'))
+        mass = inertial.find('mass')
+        if mass is not None and not _is_urdf_double(
+                mass.attrib.get('value')):
+            errors.append('{} mass "{}" is not a finite number'.format(
+                where, mass.attrib.get('value')))
+        inertia = inertial.find('inertia')
+        if inertia is not None:
+            for attribute in ('ixx', 'ixy', 'ixz', 'iyy', 'iyz', 'izz'):
+                text = inertia.attrib.get(attribute)
+                if not _is_urdf_double(text):
+                    errors.append(
+                        '{} inertia {} "{}" is not a finite number'.format(
+                            where, attribute, text))
+    for kind in ('visual', 'collision'):
+        for index, element in enumerate(link.findall(kind)):
+            errors.extend(_origin_errors(
+                element, '{} {} {}'.format(where, kind, index)))
+    return errors
+
+
+def _parser_rule_problems(root):
+    """Errors and warnings for what the URDF parser (urdfdom) rejects.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element.
+
+    Returns
+    -------
+    errors : list of str
+        Problems that make ``check_urdf`` (urdfdom) reject the file, plus
+        values that must be finite numbers and are not, and a ``<mimic>``
+        that names a joint the file does not have.
+    warnings : list of str
+        Joints whose axis is the zero vector (the parser accepts it, but
+        the joint has no direction to move in).
+    """
+    errors = []
+    warnings = []
+    if not root.findall('link'):
+        errors.append('No link elements found')
+    joint_names = set(joint.attrib.get('name')
+                      for joint in root.findall('joint'))
+    for joint in root.findall('joint'):
+        name = joint.attrib.get('name')
+        where = "Joint '{}'".format(name)
+        joint_type = joint.attrib.get('type')
+        if joint_type is None:
+            errors.append('{} has no type'.format(where))
+        elif joint_type not in URDF_JOINT_TYPES:
+            errors.append("{} has an unknown type '{}' (one of {})".format(
+                where, joint_type, ', '.join(URDF_JOINT_TYPES)))
+        if joint_type in ('revolute', 'prismatic') \
+                and joint.find('limit') is None:
+            errors.append('{} is {} but has no <limit>'.format(
+                where, joint_type))
+        for tag, attributes in _JOINT_REQUIRED_ATTRIBUTES:
+            element = joint.find(tag)
+            if element is None:
+                continue
+            for attribute in attributes:
+                if element.attrib.get(attribute) is None:
+                    errors.append('{} <{}> has no {}'.format(
+                        where, tag, attribute))
+        for tag, attributes in _JOINT_DOUBLE_ATTRIBUTES:
+            element = joint.find(tag)
+            if element is None:
+                continue
+            for attribute in attributes:
+                text = element.attrib.get(attribute)
+                if text is not None and not _is_urdf_double(text):
+                    errors.append(
+                        '{} <{}> {} "{}" is not a finite number'.format(
+                            where, tag, attribute, text))
+        errors.extend(_origin_errors(joint, where))
+        axis = joint.find('axis')
+        if axis is not None and axis.attrib.get('xyz') is not None:
+            reason = _vector3_error(axis.attrib['xyz'])
+            if reason is not None:
+                errors.append('{} axis "{}" {}'.format(
+                    where, axis.attrib['xyz'], reason))
+            elif all(float(value) == 0.0
+                     for value in axis.attrib['xyz'].split()):
+                warnings.append('{} axis is the zero vector'.format(where))
+        mimic = joint.find('mimic')
+        if mimic is not None and mimic.attrib.get('joint') is not None:
+            target = mimic.attrib['joint']
+            if target == name:
+                errors.append('{} mimics itself'.format(where))
+            elif target not in joint_names:
+                errors.append(
+                    "{} mimics non-existent joint '{}'".format(where, target))
+    for link in root.findall('link'):
+        errors.extend(_link_number_errors(link))
+    return errors, warnings
+
+
+def validate_urdf_structure(source, verbose=False, parser_rules=False):
     """Validate the structural integrity of a URDF.
 
     Checks link reference integrity, duplicate names, ROS naming conventions,
@@ -454,15 +633,32 @@ def validate_urdf_structure(source, verbose=False):
         A URDF file path, raw URDF XML, or a loaded robot model.
     verbose : bool, optional
         When True, print the summary, warnings and errors to stdout.
+    parser_rules : bool, optional
+        When True (and ``source`` is a path or XML), also report what the
+        URDF parser used by ROS (urdfdom, ``check_urdf``) rejects: a joint
+        with no type or an unknown one, a revolute or prismatic joint with
+        no ``<limit>``, a ``<limit>`` with no effort or velocity, a
+        ``<safety_controller>`` with no k_velocity, a ``<mimic>`` with no
+        joint, and an origin, axis or joint value that is not a finite
+        number.  It also reports a ``<mimic>`` naming a joint that does not
+        exist or the joint itself, and a non-finite mass or inertia, as
+        errors, and a zero axis as a warning.  Default False.
 
     Returns
     -------
     ValidationResult
         Structured result with ``errors``, ``warnings`` and ``summary``.
     """
-    structure = _load_structure(source)
     errors = []
     warnings = []
+    if parser_rules and isinstance(source, (str, bytes)):
+        root = _parse_urdf_root(source)
+        rule_errors, rule_warnings = _parser_rule_problems(root)
+        errors.extend(rule_errors)
+        warnings.extend(rule_warnings)
+        structure = _structure_from_root(root)
+    else:
+        structure = _load_structure(source)
 
     link_set = set(structure.links)
 
