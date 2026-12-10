@@ -58,6 +58,16 @@ If you would like to use `Pybullet Interface`, `open3d` and `fast-simplification
 pip install scikit-robot[all]
 ```
 
+### Data cache directory
+
+Robot models and other data are downloaded on first use into
+`~/.cache/skrobot` (or `$XDG_CACHE_HOME/skrobot` when `XDG_CACHE_HOME` is set).
+Set `SKROBOT_CACHE_DIR` to use another directory.
+
+Versions up to 0.4.30 used `~/.skrobot`. That directory is no longer read:
+the data is downloaded again into the new location, and `~/.skrobot` can be
+deleted. To keep using it, set `SKROBOT_CACHE_DIR=~/.skrobot`.
+
 ## Command Line Tools
 
 Scikit-robot provides a unified command-line interface through the `skr` command, which consolidates all robot-related tools into a single entry point.
@@ -71,7 +81,7 @@ You can use the `skr` command with various subcommands:
 skr --help
 
 # Visualize URDF models
-skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer trimesh
+skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer trimesh
 
 # Convert URDF mesh files
 skr convert-urdf-mesh robot.urdf --output converted_robot.urdf
@@ -83,7 +93,7 @@ skr change-urdf-root robot.urdf new_root_link output.urdf
 skr urdf-hash robot.urdf
 
 # Modularize URDF files
-skr modularize-urdf robot.urdf --output modular_robot.urdf
+skr modularize-urdf robot.urdf --output modular_robot.xacro
 
 # Visualize mesh files
 skr visualize-mesh mesh_file.stl
@@ -101,7 +111,7 @@ For backward compatibility, the original commands are still available:
 
 ```bash
 # These commands work the same as their skr equivalents
-visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer trimesh
+visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer trimesh
 convert-urdf-mesh robot.urdf --output converted_robot.urdf
 ```
 
@@ -110,19 +120,19 @@ convert-urdf-mesh robot.urdf --output converted_robot.urdf
 To visualize a URDF model and inspect your robot's configuration:
 
 ```bash
-skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer trimesh
+skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer trimesh
 ```
 
-If you experience performance issues with the default viewer, try pyrender for smoother visualization:
+pyrender is the default viewer, used when `--viewer` is omitted:
 
 ```bash
-skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer pyrender
+skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer pyrender
 ```
 
 For a web-based viewer with interactive joint angle sliders, use viser:
 
 ```bash
-skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer viser
+skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer viser
 ```
 
 Running these commands should open a viewer displaying your robot's 3D model. Below is a sample image of what you should expect.
@@ -158,11 +168,9 @@ viewer.add(robot)
 viewer.show()
 ```
 
-Or via command line:
-
-```bash
-skr visualize-urdf robot.urdf --viewer viser
-```
+From the command line, `skr visualize-urdf robot.urdf --viewer viser` opens the
+same viewer with IK only; motion planning has to be enabled from Python as
+above.
 
 **Key features:**
 - Save waypoints by posing the robot via IK

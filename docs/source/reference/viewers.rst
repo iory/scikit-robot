@@ -27,7 +27,7 @@ You can easily visualize a URDF by providing it as an argument to the visualize-
 
 .. code-block:: bash
 
-    visualize-urdf ~/.skrobot/pr2_description/pr2.urdf
+    visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf
 
 
 .. figure:: ../../image/pr2.png
@@ -279,7 +279,7 @@ The following video demonstrates the interactive IK feature, where dragging the 
 .. code-block:: bash
 
     # Use viser viewer with visualize-urdf command (IK is enabled by default)
-    skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf --viewer viser
+    skr visualize-urdf ~/.cache/skrobot/pr2_description/pr2.urdf --viewer viser
 
 MitsubaViewer
 -------------

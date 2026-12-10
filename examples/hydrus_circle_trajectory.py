@@ -14,7 +14,7 @@ Because the root is fixed and only ``leg5`` xy is constrained, the IK
 call uses ``position_mask='xy'`` and ``rotation_mask=False``.
 
 The URDF + meshes are fetched on first use via ``skrobot.models.Hydrus``
-(cached under ``~/.skrobot/hydrus_description/``).
+(cached under ``~/.cache/skrobot/hydrus_description/``).
 """
 import argparse
 

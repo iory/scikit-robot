@@ -234,7 +234,7 @@ class TestResolveFilepathWithoutRospkg(unittest.TestCase):
     def test_falls_back_to_search_up_when_no_ros_installed(self):
         """package:// must resolve via search_up on machines without ROS at all.
 
-        Mirrors the typical scikit-robot data layout under ~/.skrobot/, where a
+        Mirrors the typical scikit-robot data layout under ~/.cache/skrobot/, where a
         downloaded URDF references its sibling meshes via package://<name>/...
         even though no ROS distro is present.
         """

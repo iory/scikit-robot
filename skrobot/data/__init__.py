@@ -4,7 +4,11 @@ import sys
 
 
 data_dir = osp.abspath(osp.dirname(__file__))
-_default_cache_dir = osp.expanduser('~/.skrobot')
+
+# Cache location used up to scikit-robot 0.4.30. Only consulted to tell
+# users that it is no longer read.
+_legacy_cache_dir = osp.expanduser('~/.skrobot')
+_legacy_notice_shown = False
 
 _pooch = None
 
@@ -17,8 +21,56 @@ def _lazy_pooch():
     return _pooch
 
 
+def _default_cache_dir():
+    """Return ``$XDG_CACHE_HOME/skrobot``, or ``~/.cache/skrobot``.
+
+    The XDG location is used on every platform, macOS included, so that a
+    path such as ``~/.cache/skrobot/pr2_description/pr2.urdf`` written in the
+    documentation is the same everywhere.
+    """
+    xdg_cache_home = os.environ.get('XDG_CACHE_HOME')
+    if not xdg_cache_home:
+        xdg_cache_home = osp.expanduser(osp.join('~', '.cache'))
+    return osp.join(xdg_cache_home, 'skrobot')
+
+
+def _notify_legacy_cache_dir(cache_dir):
+    """Tell the user once that ``~/.skrobot`` is no longer used.
+
+    Files there are not moved or read: robot descriptions are downloaded
+    again into the new location.
+    """
+    global _legacy_notice_shown
+    if _legacy_notice_shown:
+        return
+    _legacy_notice_shown = True
+    if not osp.isdir(_legacy_cache_dir):
+        return
+    sys.stderr.write(
+        '[skrobot] The default cache directory is now {new} '
+        '(it was {old} up to scikit-robot 0.4.30).\n'
+        '          Data is downloaded again into the new directory; '
+        '{old} is no longer read.\n'
+        '          Delete {old} to free the space and silence this notice, or\n'
+        '          set SKROBOT_CACHE_DIR={old} to keep using it.\n'
+        .format(new=cache_dir, old=_legacy_cache_dir)
+    )
+
+
 def get_cache_dir():
-    cache_dir = os.environ.get('SKROBOT_CACHE_DIR', _default_cache_dir)
+    """Return the directory where scikit-robot caches downloaded data.
+
+    Returns
+    -------
+    str
+        ``SKROBOT_CACHE_DIR`` if set, otherwise ``$XDG_CACHE_HOME/skrobot``
+        (``~/.cache/skrobot`` when ``XDG_CACHE_HOME`` is unset). Under
+        pytest-xdist a per-worker subdirectory is appended.
+    """
+    cache_dir = os.environ.get('SKROBOT_CACHE_DIR')
+    if not cache_dir:
+        cache_dir = _default_cache_dir()
+        _notify_legacy_cache_dir(cache_dir)
     worker = os.environ.get('PYTEST_XDIST_WORKER')
     if worker:
         cache_dir = osp.join(cache_dir, worker)
