@@ -12,6 +12,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf import convert_wheel_collisions_to_cylinders
 
 
@@ -78,7 +79,8 @@ Examples:
     # Check input file
     input_path = Path(args.urdf_file)
     if not input_path.exists():
-        print(f"Error: Input file '{args.urdf_file}' does not exist", file=sys.stderr)
+        print(f"Error: Input file '{args.urdf_file}' does not exist"
+              f"{legacy_cache_hint(args.urdf_file)}", file=sys.stderr)
         return 1
 
     # Check for conflicting options

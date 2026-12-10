@@ -5,6 +5,7 @@ import os.path as osp
 import time
 
 import skrobot
+from skrobot.data import legacy_cache_hint
 from skrobot.model import RobotModel
 
 
@@ -72,7 +73,8 @@ def main():
                                                         include_mimic_joints=False)
     else:
         if not osp.exists(args.input_urdfpath):
-            parser.error(f"URDF file not found: {args.input_urdfpath}")
+            parser.error(f"URDF file not found: {args.input_urdfpath}"
+                         f"{legacy_cache_hint(args.input_urdfpath)}")
         urdf_path = osp.abspath(args.input_urdfpath)
         ext = osp.splitext(urdf_path)[1].lower()
         if ext not in ('.urdf', '.xacro', '.xml', ''):

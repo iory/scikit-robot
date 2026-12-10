@@ -13,6 +13,8 @@ import argparse
 from pathlib import Path
 import sys
 
+from skrobot.data import legacy_cache_hint
+
 
 def _parse_home(items):
     """``['joint=0.5', ...]`` -> ``{'joint': 0.5}``."""
@@ -75,7 +77,8 @@ Examples:
 
     urdf_path = Path(args.urdf_file)
     if not urdf_path.exists():
-        print('error: URDF not found: {}'.format(urdf_path), file=sys.stderr)
+        print('error: URDF not found: {}{}'.format(urdf_path, legacy_cache_hint(urdf_path)),
+              file=sys.stderr)
         return 1
     try:
         home = _parse_home(args.home)

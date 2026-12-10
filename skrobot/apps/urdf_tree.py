@@ -5,6 +5,7 @@ import json as json_module
 import os
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf import kinematic_tree
 from skrobot.urdf import print_urdf_tree
 from skrobot.urdf import validate_urdf_structure
@@ -90,8 +91,9 @@ def main():
         source = sys.stdin.read()
     else:
         if not os.path.exists(args.urdf_file):
-            print('Error: URDF file not found: {}'.format(args.urdf_file),
-                  file=sys.stderr)
+            print('Error: URDF file not found: {}{}'.format(
+                args.urdf_file, legacy_cache_hint(args.urdf_file)),
+                file=sys.stderr)
             sys.exit(2)
         source = args.urdf_file
 

@@ -57,6 +57,45 @@ def _notify_legacy_cache_dir(cache_dir):
     )
 
 
+def legacy_cache_hint(path):
+    """Explain a missing path that points into the old ``~/.skrobot`` cache.
+
+    Command-line tools append this to their "file not found" error, so a
+    command copied from documentation written before scikit-robot 0.5.0
+    (e.g. ``skr visualize-urdf ~/.skrobot/pr2_description/pr2.urdf``) says
+    where the file lives now.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        The path the user gave.
+
+    Returns
+    -------
+    str
+        A hint starting with a newline when ``path`` is under ``~/.skrobot``,
+        does not exist, and ``~/.skrobot`` is not the cache directory in use;
+        otherwise an empty string.
+    """
+    abs_path = osp.abspath(osp.expanduser(os.fspath(path)))
+    legacy = osp.abspath(_legacy_cache_dir)
+    if osp.exists(abs_path):
+        return ''
+    if abs_path != legacy and not abs_path.startswith(legacy + os.sep):
+        return ''
+    cache_root = os.environ.get('SKROBOT_CACHE_DIR') or _default_cache_dir()
+    if osp.abspath(osp.expanduser(cache_root)) == legacy:
+        return ''
+    new_path = osp.join(cache_root, osp.relpath(abs_path, legacy))
+    hint = ('\nHint: since scikit-robot 0.5.0 downloaded data is cached in {root}, '
+            'not {legacy}.\n      Try: {new}'
+            .format(root=cache_root, legacy=legacy, new=new_path))
+    if not osp.exists(new_path):
+        hint += ('\n      (not downloaded yet: it is fetched on first use, '
+                 'e.g. by loading the robot with skrobot.models)')
+    return hint
+
+
 def get_cache_dir():
     """Return the directory where scikit-robot caches downloaded data.
 

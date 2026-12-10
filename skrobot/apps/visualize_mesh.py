@@ -7,6 +7,7 @@ import time
 import numpy as np
 
 import skrobot
+from skrobot.data import legacy_cache_hint
 from skrobot.model import Axis
 from skrobot.utils.urdf import load_meshes
 
@@ -39,7 +40,8 @@ def main():
     loaded_count = 0
     for mesh_path in args.input_mesh_paths:
         if not osp.exists(mesh_path):
-            print(f"Warning: Mesh file not found at {mesh_path}. Skipping.")
+            print(f"Warning: Mesh file not found at {mesh_path}. Skipping."
+                  f"{legacy_cache_hint(mesh_path)}")
             continue
         try:
             print(mesh_path)
