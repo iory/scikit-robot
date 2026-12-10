@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf.scale_urdf import scale_urdf
 
 
@@ -74,7 +75,8 @@ Notes:
 
     # Check if input file exists
     if not os.path.exists(args.input_urdf):
-        print(f"Error: Input file '{args.input_urdf}' not found.", file=sys.stderr)
+        print(f"Error: Input file '{args.input_urdf}' not found."
+              f"{legacy_cache_hint(args.input_urdf)}", file=sys.stderr)
         sys.exit(1)
 
     # Validate scale

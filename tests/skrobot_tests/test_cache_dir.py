@@ -58,3 +58,31 @@ class TestGetCacheDir(unittest.TestCase):
         with mock.patch('sys.stderr') as stderr:
             data.get_cache_dir()
         stderr.write.assert_not_called()
+
+    def test_hint_for_missing_legacy_path(self):
+        old = osp.join(self.tmp, '.skrobot', 'pr2_description', 'pr2.urdf')
+        new = osp.join(self.tmp, '.cache', 'skrobot',
+                       'pr2_description', 'pr2.urdf')
+        hint = data.legacy_cache_hint(old)
+        self.assertIn('Try: ' + new, hint)
+        self.assertIn('not downloaded yet', hint)
+        os.makedirs(osp.dirname(new))
+        open(new, 'w').close()
+        hint = data.legacy_cache_hint(old)
+        self.assertIn('Try: ' + new, hint)
+        self.assertNotIn('not downloaded yet', hint)
+
+    def test_no_hint_for_other_or_existing_paths(self):
+        self.assertEqual(
+            data.legacy_cache_hint(osp.join(self.tmp, 'robot.urdf')), '')
+        self.assertEqual(
+            data.legacy_cache_hint(osp.join(self.tmp, '.skrobotx', 'a')), '')
+        existing = osp.join(self.tmp, '.skrobot', 'a.urdf')
+        os.makedirs(osp.dirname(existing))
+        open(existing, 'w').close()
+        self.assertEqual(data.legacy_cache_hint(existing), '')
+
+    def test_no_hint_when_legacy_dir_is_the_cache(self):
+        os.environ['SKROBOT_CACHE_DIR'] = osp.join(self.tmp, '.skrobot')
+        self.assertEqual(data.legacy_cache_hint(
+            osp.join(self.tmp, '.skrobot', 'missing.urdf')), '')

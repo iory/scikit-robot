@@ -13,6 +13,7 @@ import argparse
 from pathlib import Path
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf import urdf_to_mjcf
 
 
@@ -66,7 +67,8 @@ Examples:
 
     urdf_path = Path(args.urdf_file)
     if not urdf_path.exists():
-        print('error: URDF not found: {}'.format(urdf_path), file=sys.stderr)
+        print('error: URDF not found: {}{}'.format(urdf_path, legacy_cache_hint(urdf_path)),
+              file=sys.stderr)
         return 1
     out_path = args.output or str(urdf_path.with_suffix('.xml'))
 

@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf import convert_meshes_to_primitives
 
 
@@ -111,7 +112,8 @@ Examples:
 
     input_path = Path(args.urdf_file)
     if not input_path.exists():
-        print(f"Error: Input file '{args.urdf_file}' does not exist", file=sys.stderr)
+        print(f"Error: Input file '{args.urdf_file}' does not exist"
+              f"{legacy_cache_hint(args.urdf_file)}", file=sys.stderr)
         return 1
 
     if args.inplace and args.output:

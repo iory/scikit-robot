@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 
+from skrobot.data import legacy_cache_hint
 from skrobot.urdf import extract_sub_urdf
 from skrobot.utils.urdf import URDF
 
@@ -83,8 +84,9 @@ Examples:
 
     # Check if input file exists
     if not os.path.exists(args.input_urdf):
-        print("Error: Input URDF file '{}' not found".format(
-            args.input_urdf), file=sys.stderr)
+        print("Error: Input URDF file '{}' not found{}".format(
+            args.input_urdf, legacy_cache_hint(args.input_urdf)),
+            file=sys.stderr)
         sys.exit(1)
 
     try:
