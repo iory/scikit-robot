@@ -12,7 +12,9 @@ class TestGetCacheDir(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = mock.patch.dict(os.environ, {'HOME': self.tmp})
+        # expanduser reads HOME on POSIX and USERPROFILE on Windows.
+        self.env = mock.patch.dict(
+            os.environ, {'HOME': self.tmp, 'USERPROFILE': self.tmp})
         self.env.start()
         for key in ('SKROBOT_CACHE_DIR', 'XDG_CACHE_HOME',
                     'PYTEST_XDIST_WORKER'):
