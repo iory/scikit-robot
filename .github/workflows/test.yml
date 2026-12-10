@@ -97,6 +97,7 @@ jobs:
         enable-cache: true
         cache-dependency-glob: pyproject.toml
         cache-suffix: ${{ github.job }}
+        prune-cache: true
     - name: Install dependencies
       run: |
         uv pip install --system .\[all\]
@@ -182,15 +183,19 @@ jobs:
         allow-prereleases: true
     - name: Set up uv
       # Installs go through `uv pip install --system` into the interpreter set
-      # up above. uv's cache is kept across runs per job, OS, Python version
-      # and matrix variant (the numpy pins resolve differently), and holds the
-      # wheels uv builds from source as well as the downloaded ones; uv does
-      # not cache scikit-robot itself, so it is still built in every job.
+      # up above. setup-uv already keys its cache by OS, architecture and
+      # Python version, so matrix entries that differ only in the numpy pins
+      # or setuptools share one cache; the few packages they resolve
+      # differently are downloaded. prune-cache keeps only the wheels uv
+      # built from source (the slow part) and drops what PyPI serves
+      # prebuilt, which keeps each cache small enough for the repository's
+      # 10 GB cache limit.
       uses: astral-sh/setup-uv@v10.4.2
       with:
         enable-cache: true
         cache-dependency-glob: pyproject.toml
-        cache-suffix: ${{ github.job }}-${{ matrix.os }}-py${{ matrix.python-version }}-np${{ matrix.numpy-version }}-sp${{ matrix.scipy-version }}-${{ matrix.skip-all-extras && 'core' || 'all' }}
+        cache-suffix: ${{ github.job }}
+        prune-cache: true
     - name: Wait for apt-get lock
       run: |
         while sudo fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
@@ -537,7 +542,8 @@ jobs:
       with:
         enable-cache: true
         cache-dependency-glob: pyproject.toml
-        cache-suffix: ${{ github.job }}-py${{ matrix.python-version }}
+        cache-suffix: ${{ github.job }}
+        prune-cache: true
     - name: Install Pytest
       run: |
         uv pip install --system --upgrade pip setuptools wheel
