@@ -83,6 +83,10 @@ def main():
         '--json', action='store_true',
         help='Print the validation result as JSON (implies --validate-only).')
     parser.add_argument(
+        '--parser-rules', action='store_true',
+        help='Also report what the URDF parser used by ROS (urdfdom,\n'
+             'check_urdf) rejects, such as a revolute joint with no <limit>.')
+    parser.add_argument(
         '--no-color', action='store_true',
         help='Disable colored output.')
     args = parser.parse_args()
@@ -98,7 +102,8 @@ def main():
         source = args.urdf_file
 
     try:
-        result = validate_urdf_structure(source)
+        result = validate_urdf_structure(
+            source, parser_rules=args.parser_rules)
     except Exception as e:
         print('Error: failed to parse URDF: {}'.format(e), file=sys.stderr)
         sys.exit(2)

@@ -167,3 +167,108 @@ class TestKinematicTree(unittest.TestCase):
         from skrobot.models import Kuka
         tree = kinematic_tree(Kuka(), world=True)
         self.assertIn('@[', tree)
+
+
+def _two_link_urdf(joint_type, inside=''):
+    return ('<robot name="r"><link name="a"/><link name="b"/>'
+            '<joint name="j" type="{}"><parent link="a"/><child link="b"/>'
+            '{}</joint></robot>').format(joint_type, inside)
+
+
+_LIMIT = '<limit lower="0" upper="1" effort="1" velocity="1"/>'
+
+# (case, URDF, expected error substring or None, whether urdfdom rejects it)
+_PARSER_RULE_CASES = [
+    ('valid', _two_link_urdf('revolute', _LIMIT), None, False),
+    ('unknown type', _two_link_urdf('hinge'), "unknown type 'hinge'", True),
+    ('no type', _two_link_urdf('revolute', _LIMIT).replace(
+        ' type="revolute"', ''), 'has no type', True),
+    ('revolute without limit', _two_link_urdf('revolute'),
+     'is revolute but has no <limit>', True),
+    ('prismatic without limit', _two_link_urdf('prismatic'),
+     'is prismatic but has no <limit>', True),
+    ('limit without effort', _two_link_urdf(
+        'revolute', '<limit lower="0" upper="1" velocity="1"/>'),
+     '<limit> has no effort', True),
+    ('limit without velocity', _two_link_urdf(
+        'revolute', '<limit lower="0" upper="1" effort="1"/>'),
+     '<limit> has no velocity', True),
+    ('limit not a number', _two_link_urdf(
+        'revolute', _LIMIT.replace('lower="0"', 'lower="x"')),
+     'lower "x" is not a finite number', True),
+    ('limit infinite', _two_link_urdf(
+        'revolute', _LIMIT.replace('lower="0"', 'lower="-inf"')),
+     'lower "-inf" is not a finite number', True),
+    ('safety without k_velocity', _two_link_urdf(
+        'continuous', '<safety_controller soft_upper_limit="1"/>'),
+     '<safety_controller> has no k_velocity', True),
+    ('mimic without joint', _two_link_urdf('continuous', '<mimic/>'),
+     '<mimic> has no joint', True),
+    ('dynamics not a number', _two_link_urdf(
+        'continuous', '<dynamics damping="x"/>'),
+     'damping "x" is not a finite number', True),
+    ('axis of two values', _two_link_urdf(
+        'continuous', '<axis xyz="0 1"/>'), 'has 2 values, 3 expected', True),
+    ('origin not a number', _two_link_urdf(
+        'fixed', '<origin xyz="nan 0 0"/>'),
+     'not a finite number (nan)', True),
+    ('no links', '<robot name="r"/>', 'No link elements found', True),
+    # accepted by urdfdom, but a mimic must name a joint the robot has
+    ('mimic of a missing joint', _two_link_urdf(
+        'continuous', '<mimic joint="zz"/>'),
+     "mimics non-existent joint 'zz'", False),
+    ('mimic of itself', _two_link_urdf('continuous', '<mimic joint="j"/>'),
+     'mimics itself', False),
+    ('mass not a number', '<robot name="r"><link name="a"><inertial>'
+     '<mass value="x"/><inertia ixx="1" ixy="0" ixz="0" iyy="1" iyz="0" '
+     'izz="1"/></inertial></link></robot>',
+     'mass "x" is not a finite number', False),
+]
+
+
+@pytest.mark.parametrize(
+    'case,urdf,expected,urdfdom_rejects', _PARSER_RULE_CASES,
+    ids=[case[0] for case in _PARSER_RULE_CASES])
+def test_parser_rules(case, urdf, expected, urdfdom_rejects):
+    result = validate_urdf_structure(urdf, parser_rules=True)
+    if expected is None:
+        assert result.errors == []
+    else:
+        assert any(expected in error for error in result.errors), \
+            result.errors
+
+
+@pytest.mark.parametrize(
+    'case,urdf,expected,urdfdom_rejects', _PARSER_RULE_CASES,
+    ids=[case[0] for case in _PARSER_RULE_CASES])
+def test_parser_rules_agree_with_check_urdf(tmp_path, case, urdf, expected,
+                                            urdfdom_rejects):
+    import shutil
+    import subprocess
+    check_urdf = shutil.which('check_urdf')
+    if check_urdf is None:
+        pytest.skip('check_urdf (urdfdom) is not installed')
+    path = tmp_path / 'robot.urdf'
+    path.write_text(urdf)
+    proc = subprocess.run([check_urdf, str(path)], capture_output=True,
+                          text=True)
+    assert (proc.returncode != 0) == urdfdom_rejects, proc.stderr
+
+
+def test_parser_rules_off_by_default():
+    urdf = _two_link_urdf('revolute')
+    assert validate_urdf_structure(urdf).is_valid
+    assert not validate_urdf_structure(urdf, parser_rules=True).is_valid
+
+
+def test_parser_rules_zero_axis_warning():
+    result = validate_urdf_structure(
+        _two_link_urdf('continuous', '<axis xyz="0 0 0"/>'),
+        parser_rules=True)
+    assert result.is_valid
+    assert any('zero vector' in w for w in result.warnings)
+
+
+def test_malformed_limit_does_not_raise():
+    urdf = _two_link_urdf('revolute', _LIMIT.replace('upper="1"', 'upper="x"'))
+    assert validate_urdf_structure(urdf).is_valid
