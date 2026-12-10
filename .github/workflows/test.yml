@@ -24,6 +24,7 @@ jobs:
   changes:
     name: Detect Changed Paths
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       # Empty when the filter step is skipped (i.e. not a pull request), and
       # the fallback then runs everything. Pushes to main, the cron run and
@@ -51,6 +52,7 @@ jobs:
   formatting:
     name: Check Formatting
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
     - uses: actions/checkout@v5
     - name: Set up Python
@@ -69,6 +71,7 @@ jobs:
   typos:
     name: Typos
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
@@ -81,6 +84,7 @@ jobs:
   documents:
     name: Build Sphinx Documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
     - uses: actions/checkout@v5
     - name: Set up Python
@@ -111,6 +115,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       BLENDER_VERSION: '4.2.0'
     strategy:
@@ -391,6 +396,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -456,7 +462,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -506,6 +512,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -530,4 +537,23 @@ jobs:
       run: |
         python -m pytest -v -n auto --dist loadscope --timeout=300 --durations=0 tests --ignore=tests/skrobot_tests/viewers_tests --ignore=tests/skrobot_tests/test_examples.py
 
-
+  # The one check branch protection requires. Jobs can be added, renamed or
+  # given new matrix entries without touching the protection settings, as long
+  # as they are listed in `needs` here. A job skipped because only docs
+  # changed counts as passing; a failed or cancelled one does not.
+  ci-summary:
+    name: ci-summary
+    if: always()
+    needs: [changes, formatting, typos, documents, tests-3x, ros2-tests, gz-sim-smoke, tests-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - name: Fail if any needed job failed or was cancelled
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: |
+        echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+        if echo "$NEEDS" | jq -e '[.[] | .result] | any(. == "failure" or . == "cancelled")' >/dev/null; then
+          echo "::error::a required CI job failed or was cancelled"
+          exit 1
+        fi
