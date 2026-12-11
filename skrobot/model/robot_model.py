@@ -3649,6 +3649,10 @@ class RobotModel(CascadedLink):
         include_mimic_joints : bool, optional
             If True, mimic joints are included in the resulting
             `RobotModel`'s `joint_list`.
+        mesh_cache : bool, optional
+            Load the meshes through the process-wide mesh cache (True, the
+            default), or read them without adding them to it. See
+            :meth:`load_urdf_file`.
 
         Returns
         -------
@@ -3662,7 +3666,7 @@ class RobotModel(CascadedLink):
         return robot_model
 
     @staticmethod
-    def from_urdf(urdf_input, include_mimic_joints=True):
+    def from_urdf(urdf_input, include_mimic_joints=True, mesh_cache=True):
         """Load URDF from a string or a file path.
 
         Automatically detects if the input is a URDF string or a file path.
@@ -3688,18 +3692,21 @@ class RobotModel(CascadedLink):
                 # let the parser decode it rather than the platform default.
                 with open(urdf_input, 'rb') as f:
                     robot_model.load_urdf_file(
-                        file_obj=f, include_mimic_joints=include_mimic_joints)
+                        file_obj=f, include_mimic_joints=include_mimic_joints,
+                        mesh_cache=mesh_cache)
             except Exception as e:
                 logger.error("Failed to load URDF from file: %s. Error: %s", urdf_input, e)
                 logger.error("Attempting to load as URDF string instead.")
                 robot_model.load_urdf(
-                    urdf_input, include_mimic_joints=include_mimic_joints)
+                    urdf_input, include_mimic_joints=include_mimic_joints,
+                    mesh_cache=mesh_cache)
         else:
             robot_model.load_urdf(urdf_input,
-                                  include_mimic_joints=include_mimic_joints)
+                                  include_mimic_joints=include_mimic_joints,
+                                  mesh_cache=mesh_cache)
         return robot_model
 
-    def load_urdf(self, urdf, include_mimic_joints=True):
+    def load_urdf(self, urdf, include_mimic_joints=True, mesh_cache=True):
         is_python3 = sys.version_info.major > 2
         f = io.StringIO()
         if is_python3:
@@ -3709,9 +3716,11 @@ class RobotModel(CascadedLink):
         f.seek(0)
         f.name = "dummy"
         self.load_urdf_file(file_obj=f,
-                            include_mimic_joints=include_mimic_joints)
+                            include_mimic_joints=include_mimic_joints,
+                            mesh_cache=mesh_cache)
 
-    def load_urdf_file(self, file_obj, include_mimic_joints=True):
+    def load_urdf_file(self, file_obj, include_mimic_joints=True,
+                       mesh_cache=True):
         """Load robot model from URDF file.
 
         This method parses a URDF file, creates the corresponding
@@ -3730,12 +3739,24 @@ class RobotModel(CascadedLink):
             If False, mimic joints are excluded from `self.joint_list`,
             although their mimic definitions are still processed and applied
             to the joints they mimic.
+        mesh_cache : bool, optional
+            If True (the default), meshes are loaded under
+            :func:`skrobot.utils.urdf.enable_mesh_cache`: a file already in
+            the process-wide mesh cache is not read again, and every file
+            read is kept there. If False, the meshes are read from their
+            files and the cache is neither used nor grown, so a process
+            that loads many one-off URDFs does not keep their meshes. See
+            also :func:`skrobot.utils.urdf.clear_mesh_cache` and
+            :func:`skrobot.utils.urdf.set_mesh_cache_max_size`.
         """
         if isinstance(file_obj, str):
             self.urdf_path = file_obj
         else:
             self.urdf_path = getattr(file_obj, 'name', None)
-        with enable_mesh_cache():
+        if mesh_cache:
+            with enable_mesh_cache():
+                self.urdf_robot_model = URDF.load(file_obj=file_obj)
+        else:
             self.urdf_robot_model = URDF.load(file_obj=file_obj)
         self.name = self.urdf_robot_model.name
         if self.urdf_robot_model.base_link is None:
