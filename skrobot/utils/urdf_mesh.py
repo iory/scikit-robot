@@ -22,6 +22,7 @@ written under the name of the file it was read from, or under a name
 another element with different geometry is using.
 """
 
+import collections
 import contextlib
 import hashlib
 from logging import getLogger
@@ -80,7 +81,11 @@ _CONFIGURABLE_VALUES = {"mesh_simplify_factor": np.inf,
                         '_current_geometry_context': None,  # 'collision' or 'visual'
                         '_source_urdf_path': None,  # Original URDF file path for mesh resolution
                         }
-_MESH_CACHE = {}
+# Meshes loaded under :func:`enable_mesh_cache`, by file name, least
+# recently used first. Bounded by ``_MESH_CACHE_MAX_SIZE`` files (None: no
+# bound); see :func:`set_mesh_cache_max_size` and :func:`clear_mesh_cache`.
+_MESH_CACHE = collections.OrderedDict()
+_MESH_CACHE_MAX_SIZE = None
 # Texture images of loaded mesh files, by (path, mtime, mesh index): a
 # file loaded again (the same mesh on many links) shares its images
 # instead of decoding another copy. Weak, so they go with the last model
@@ -194,8 +199,82 @@ def _export_session():
 
 @contextlib.contextmanager
 def enable_mesh_cache():
+    """Share meshes loaded inside this block through a process-wide cache.
+
+    A mesh file loaded again inside the block -- the same file on several
+    links, or the same robot loaded twice -- returns the meshes loaded the
+    first time instead of reading the file again. The cache outlives the
+    block: by default it keeps every file it was given until
+    :func:`clear_mesh_cache` is called, and :func:`set_mesh_cache_max_size`
+    bounds it. :meth:`RobotModel.load_urdf_file
+    <skrobot.model.RobotModel.load_urdf_file>` loads under this block unless
+    it is passed ``mesh_cache=False``.
+    """
     with _configured(enable_mesh_cache=True):
         yield
+
+
+def clear_mesh_cache():
+    """Drop every mesh the mesh cache holds.
+
+    Models already loaded keep their meshes; only the cache's references
+    go, so a later load reads the files again.
+
+    Examples
+    --------
+    >>> from skrobot.utils.urdf import clear_mesh_cache
+    >>> clear_mesh_cache()
+    """
+    _MESH_CACHE.clear()
+
+
+def mesh_cache_size():
+    """Return how many mesh files the mesh cache holds.
+
+    Returns
+    -------
+    int
+        Number of files (each with its list of meshes) in the cache.
+    """
+    return len(_MESH_CACHE)
+
+
+def set_mesh_cache_max_size(max_size):
+    """Bound how many mesh files the mesh cache keeps.
+
+    Past the bound, the least recently used file is dropped. A process that
+    loads many different URDFs (for example ones written to temporary
+    directories, each with its own mesh file names) otherwise keeps every
+    mesh it ever loaded.
+
+    Parameters
+    ----------
+    max_size : int or None
+        Most files kept, at least 0 (0 keeps none). None, the default,
+        keeps every file.
+
+    Examples
+    --------
+    >>> from skrobot.utils.urdf import set_mesh_cache_max_size
+    >>> set_mesh_cache_max_size(256)
+    >>> set_mesh_cache_max_size(None)
+    """
+    global _MESH_CACHE_MAX_SIZE
+    if max_size is not None:
+        max_size = int(max_size)
+        if max_size < 0:
+            raise ValueError(
+                'max_size must be None or at least 0, got {}'.format(
+                    max_size))
+    _MESH_CACHE_MAX_SIZE = max_size
+    _trim_mesh_cache()
+
+
+def _trim_mesh_cache():
+    if _MESH_CACHE_MAX_SIZE is None:
+        return
+    while len(_MESH_CACHE) > _MESH_CACHE_MAX_SIZE:
+        _MESH_CACHE.popitem(last=False)
 
 
 @contextlib.contextmanager
@@ -569,6 +648,7 @@ def load_meshes(filename):
     enable_mesh_cache = _CONFIGURABLE_VALUES['enable_mesh_cache']
     if enable_mesh_cache:
         if filename in _MESH_CACHE:
+            _MESH_CACHE.move_to_end(filename)
             return _MESH_CACHE[filename]
     use_simplified_meshs = _CONFIGURABLE_VALUES["mesh_simplify_factor"] < 1.0
 
@@ -606,6 +686,7 @@ def load_meshes(filename):
         meshes = _load_meshes(filename)
         if enable_mesh_cache:
             _MESH_CACHE[filename] = meshes
+            _trim_mesh_cache()
         return meshes
 
 

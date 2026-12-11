@@ -573,6 +573,116 @@ class TestForceVisualMeshOriginToZero(unittest.TestCase):
             self._assert_baked(self._load())
 
 
+class TestMeshCacheControl(unittest.TestCase):
+    """Clearing, bounding and bypassing the process-wide mesh cache."""
+
+    URDF_TEMPLATE = """<?xml version="1.0"?>
+<robot name="cached">
+  <link name="base_link">
+    <visual>
+      <geometry><mesh filename="{mesh}"/></geometry>
+    </visual>
+  </link>
+</robot>
+"""
+
+    def setUp(self):
+        import trimesh
+
+        self._tmp = tempfile.mkdtemp()
+        self._urdf_paths = []
+        for i in range(3):
+            mesh = 'box{}.stl'.format(i)
+            trimesh.creation.box(extents=[0.1 * (i + 1)] * 3).export(
+                os.path.join(self._tmp, mesh))
+            urdf_path = os.path.join(self._tmp, 'robot{}.urdf'.format(i))
+            with open(urdf_path, 'w') as f:
+                f.write(self.URDF_TEMPLATE.format(mesh=mesh))
+            self._urdf_paths.append(urdf_path)
+        urdf_mesh.clear_mesh_cache()
+
+    def tearDown(self):
+        import shutil
+
+        urdf_mesh.set_mesh_cache_max_size(None)
+        urdf_mesh.clear_mesh_cache()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def _load(self, i, **kwargs):
+        from skrobot.model import RobotModel
+
+        robot = RobotModel()
+        robot.load_urdf_file(self._urdf_paths[i], **kwargs)
+        return robot
+
+    def test_clear_mesh_cache_empties_it(self):
+        self._load(0)
+        self._load(1)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 2)
+        urdf_mesh.clear_mesh_cache()
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 0)
+
+    def test_a_cleared_cache_reads_the_file_again(self):
+        first = self._load(0).urdf_robot_model.links[0].visuals[0]
+        urdf_mesh.clear_mesh_cache()
+        second = self._load(0).urdf_robot_model.links[0].visuals[0]
+        self.assertIsNot(first.geometry.meshes[0], second.geometry.meshes[0])
+
+    def test_loading_twice_shares_the_cached_meshes(self):
+        first = self._load(0).urdf_robot_model.links[0].visuals[0]
+        second = self._load(0).urdf_robot_model.links[0].visuals[0]
+        self.assertIs(first.geometry.meshes[0], second.geometry.meshes[0])
+
+    def test_max_size_drops_the_least_recently_used(self):
+        urdf_mesh.set_mesh_cache_max_size(2)
+        self._load(0)
+        self._load(1)
+        self._load(0)  # 0 is now the most recently used
+        self._load(2)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 2)
+        names = [os.path.basename(k) for k in urdf_mesh._MESH_CACHE]
+        self.assertEqual(names, ['box0.stl', 'box2.stl'])
+
+    def test_lowering_the_max_size_trims_at_once(self):
+        for i in range(3):
+            self._load(i)
+        urdf_mesh.set_mesh_cache_max_size(1)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 1)
+        urdf_mesh.set_mesh_cache_max_size(0)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 0)
+        self._load(0)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 0)
+
+    def test_max_size_rejects_negative(self):
+        with self.assertRaises(ValueError):
+            urdf_mesh.set_mesh_cache_max_size(-1)
+
+    def test_mesh_cache_false_neither_reads_nor_grows_the_cache(self):
+        cached = self._load(0).urdf_robot_model.links[0].visuals[0]
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 1)
+        uncached = self._load(0, mesh_cache=False)
+        visual = uncached.urdf_robot_model.links[0].visuals[0]
+        self.assertIsNot(visual.geometry.meshes[0], cached.geometry.meshes[0])
+        self._load(1, mesh_cache=False)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 1)
+        self.assertEqual(len(uncached.link_list), 1)
+
+    def test_from_urdf_passes_mesh_cache(self):
+        from skrobot.model import RobotModel
+
+        RobotModel.from_urdf(self._urdf_paths[2], mesh_cache=False)
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 0)
+        RobotModel.from_urdf(self._urdf_paths[2])
+        self.assertEqual(urdf_mesh.mesh_cache_size(), 1)
+
+    def test_public_names_on_skrobot_utils_urdf(self):
+        self.assertIs(urdf_utils.clear_mesh_cache,
+                      urdf_mesh.clear_mesh_cache)
+        self.assertIs(urdf_utils.set_mesh_cache_max_size,
+                      urdf_mesh.set_mesh_cache_max_size)
+        self.assertIs(urdf_utils.mesh_cache_size, urdf_mesh.mesh_cache_size)
+
+
 class TestBakeOriginIntoMeshes(unittest.TestCase):
     """The helper behind ``force_visual_mesh_origin_to_zero``."""
 

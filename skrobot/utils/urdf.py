@@ -29,6 +29,7 @@ from skrobot.utils.urdf_mesh import _write_meshes
 from skrobot.utils.urdf_mesh import apply_scale
 from skrobot.utils.urdf_mesh import bake_origin_into_meshes
 from skrobot.utils.urdf_mesh import claim_mesh_output_path
+from skrobot.utils.urdf_mesh import clear_mesh_cache  # NOQA: F401
 from skrobot.utils.urdf_mesh import element_output_name
 from skrobot.utils.urdf_mesh import enable_mesh_cache  # NOQA: F401
 from skrobot.utils.urdf_mesh import export_mesh_format
@@ -38,12 +39,14 @@ from skrobot.utils.urdf_mesh import get_filename
 from skrobot.utils.urdf_mesh import get_path_with_cache  # NOQA: F401
 from skrobot.utils.urdf_mesh import keep_texture  # NOQA: F401
 from skrobot.utils.urdf_mesh import load_meshes
+from skrobot.utils.urdf_mesh import mesh_cache_size  # NOQA: F401
 from skrobot.utils.urdf_mesh import mesh_processing_key
 from skrobot.utils.urdf_mesh import mesh_simplify_factor  # NOQA: F401
 from skrobot.utils.urdf_mesh import mesh_variant_suffix
 from skrobot.utils.urdf_mesh import no_mesh_load_mode  # NOQA: F401
 from skrobot.utils.urdf_mesh import resolve_filepath  # NOQA: F401
 from skrobot.utils.urdf_mesh import search_up  # NOQA: F401
+from skrobot.utils.urdf_mesh import set_mesh_cache_max_size  # NOQA: F401
 from skrobot.utils.urdf_mesh import source_urdf_path
 
 
