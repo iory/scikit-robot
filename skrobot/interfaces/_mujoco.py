@@ -30,10 +30,12 @@ from skrobot.coordinates import Coordinates
 from skrobot.coordinates.math import matrix2quaternion
 from skrobot.coordinates.math import quaternion2matrix
 from skrobot.interfaces import _mujoco_scene
-from skrobot.interfaces.base import reject_multi_dof_joints
 from skrobot.interpolation import hermite_trajectory
+from skrobot.model.joint import FloatingJoint
 from skrobot.model.joint import LinearJoint
+from skrobot.model.joint import PlanarJoint
 from skrobot.model.joint import RotationalJoint
+from skrobot.utils.mjcf_converter import mjcf_joint_names
 
 
 logger = logging.getLogger(__name__)
@@ -82,7 +84,9 @@ class MujocoRobotInterface(object):
     Parameters
     ----------
     robot : skrobot.model.RobotModel
-        Robot model. Its ``joint_list`` decides the order of angle vectors.
+        Robot model. Angle vectors are laid out as its ``angle_vector()``;
+        a planar or floating joint is simulated as one unactuated MJCF
+        joint per degree of freedom, which no trajectory commands.
         The interface works on a copy, ``ri.robot``, as the ROS interface
         does; the model passed in is left alone.
     urdf_path : str or None
@@ -205,7 +209,6 @@ class MujocoRobotInterface(object):
                 'floating_base and planar_base cannot both be set.')
         if wheels and not planar_base:
             raise ValueError('wheels need planar_base=True.')
-        reject_multi_dof_joints(robot, 'MujocoRobotInterface')
         if mujoco is None:
             try:
                 import mujoco
@@ -283,9 +286,10 @@ class MujocoRobotInterface(object):
         # the pose of the joints beyond it.
         if actuator_kp is None:
             self._tune_gains(
-                [j.name for j, commanded in zip(robot.joint_list,
-                                                self._commanded)
-                 if commanded], actuator_bandwidth)
+                [j.name for j in robot.joint_list
+                 if j.joint_dof == 1
+                 and self._commanded[robot.angle_vector_index(j)]],
+                actuator_bandwidth)
         if planar_base:
             self._tune_gains(_mujoco_scene.PLANAR_BASE_JOINTS, 20.0)
 
@@ -369,20 +373,31 @@ class MujocoRobotInterface(object):
         mj = self.mujoco
         joint_type = mj.mjtObj.mjOBJ_JOINT
         actuator_type = mj.mjtObj.mjOBJ_ACTUATOR
+        # One entry per angle-vector entry: a planar / floating joint is
+        # several MJCF joints (see mjcf_joint_names), none actuated.
         qpos_index = []
         qvel_index = []
         actuator_index = []
         for joint in self.robot.joint_list:
-            jid = mj.mj_name2id(self.model, joint_type, joint.name)
-            if jid < 0:
-                raise ValueError(
-                    'joint {} of the robot model is not in the MJCF {}'.format(
-                        joint.name, self.mjcf_path))
-            qpos_index.append(self.model.jnt_qposadr[jid])
-            qvel_index.append(self.model.jnt_dofadr[jid])
-            # A mimic joint has no actuator: an equality constraint drives it.
-            actuator_index.append(
-                mj.mj_name2id(self.model, actuator_type, joint.name + '_act'))
+            if isinstance(joint, (PlanarJoint, FloatingJoint)):
+                names = mjcf_joint_names(joint.name, joint.type)
+            elif joint.joint_dof > 1:
+                raise ValueError('{} ({}) has no MJCF form'.format(
+                    joint.name, type(joint).__name__))
+            else:
+                names = [joint.name]
+            for name in names:
+                jid = mj.mj_name2id(self.model, joint_type, name)
+                if jid < 0:
+                    raise ValueError(
+                        'joint {} of the robot model is not in the MJCF {}'
+                        .format(name, self.mjcf_path))
+                qpos_index.append(self.model.jnt_qposadr[jid])
+                qvel_index.append(self.model.jnt_dofadr[jid])
+                # A mimic joint has no actuator: an equality constraint
+                # drives it. A planar / floating joint's have none either.
+                actuator_index.append(
+                    mj.mj_name2id(self.model, actuator_type, name + '_act'))
         self._qpos_index = np.array(qpos_index, dtype=np.int64)
         self._qvel_index = np.array(qvel_index, dtype=np.int64)
         actuator_index = np.array(actuator_index, dtype=np.int64)
@@ -416,8 +431,9 @@ class MujocoRobotInterface(object):
             if name not in names:
                 raise ValueError('wheel {} is not a joint of the robot '
                                  'model'.format(name))
-            k = names.index(name)
-            joint = self.robot.joint_list[k]
+            joint = self.robot.joint_list[names.index(name)]
+            # where the wheel's angle sits in an angle vector
+            k = self.robot.angle_vector_index(joint)
             child = joint.child_link
             # In the base frame, on the floor plane.
             position = base.inverse_transform_vector(child.worldpos())[:2]
@@ -546,7 +562,13 @@ class MujocoRobotInterface(object):
         # The base turns the wheels; an angle vector does not.
         diff[self._wheel_index] = 0.0
         times = []
-        for d, joint in zip(diff, self.robot.joint_list):
+        for joint in self.robot.joint_list:
+            if joint.joint_dof != 1:
+                # A planar / floating joint is not commanded: it takes
+                # no time.
+                times.append((0.0, joint.name))
+                continue
+            d = diff[self.robot.angle_vector_index(joint)]
             if ((isinstance(joint, RotationalJoint)
                  and abs(d) < _ROTATIONAL_EPS)
                     or (isinstance(joint, LinearJoint)
@@ -715,9 +737,8 @@ class MujocoRobotInterface(object):
             without joint-limit warnings.
         """
         av = self.data.qpos[self._qpos_index].copy()
-        lower = np.array([j.min_angle for j in self.robot.joint_list])
-        upper = np.array([j.max_angle for j in self.robot.joint_list])
-        self.robot.angle_vector(np.clip(av, lower, upper))
+        self.robot.angle_vector(np.clip(av, self.robot.joint_min_angles,
+                                        self.robot.joint_max_angles))
         av = self.robot.angle_vector()
         if self._free_qpos is not None:
             q = self.data.qpos[self._free_qpos:self._free_qpos + 7]
@@ -733,12 +754,12 @@ class MujocoRobotInterface(object):
         return self.sync()
 
     def joint_velocity_vector(self):
-        """Simulated joint velocities, in ``robot.joint_list`` order."""
+        """Simulated joint velocities, laid out as ``robot.angle_vector()``."""
         return self.data.qvel[self._qvel_index].copy()
 
     def joint_effort_vector(self):
-        """Actuator torque [N m] or force [N] on each joint, in
-        ``robot.joint_list`` order, gravity compensation included."""
+        """Actuator torque [N m] or force [N] on each joint, laid out as
+        ``robot.angle_vector()``, gravity compensation included."""
         return self.data.qfrc_actuator[self._qvel_index].copy()
 
     def simulate(self, duration):

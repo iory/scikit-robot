@@ -1018,13 +1018,13 @@ class MultiDoFJoint(Joint):
     """Base of the joints whose value is a vector (planar, floating, ...).
 
     Everything that does not depend on how the child moves lives here:
-    the default (unlimited) limits, clamping, resetting the child to
+    the default (unlimited) limits, clamping, placing the child from
     ``default_coords``, the hooks, the speed gain and the end-effector
     Jacobian. A subclass sets ``joint_dof`` and implements two methods,
     which are the only places its geometry is written down:
 
-    - :meth:`_move_child` places the child link, already reset to
-      ``default_coords``, for a joint value ``q``;
+    - :meth:`_motion` gives the child's pose relative to the joint frame
+      (``default_coords``) for a joint value ``q``;
     - :meth:`motion_axes` says what a small change of each entry of
       ``q`` does at the current value: a translation along, or a
       rotation about, an axis in the joint frame.
@@ -1094,19 +1094,34 @@ class MultiDoFJoint(Joint):
                         self, self.joint_dof, v.size))
             if relative is not None:
                 v = v + self._joint_angle
+            prev = self._joint_angle
             self._joint_angle = np.minimum(
                 np.maximum(v, self.min_angle), self.max_angle)
-            self.child_link.rotation = self.default_coords.rotation.copy()
-            self.child_link.translation = \
-                self.default_coords.translation.copy()
-            self._move_child(self.child_link, self._joint_angle)
+            # As the single-DoF joints do: if something else moved the
+            # child since this joint last set it (or it never has), its
+            # pose now is taken as the pose at the previous value, so a
+            # child placed in world coordinates before the joint was made
+            # does not jump.
+            moved = self._child_moved()
+            rot, pos = self._motion(self._joint_angle)
+            prev_rot, prev_pos = self._motion(prev) if moved \
+                else (None, None)
+            self._set_child_link(rot, pos, moved, prev_rot, prev_pos)
             if enable_hook:
                 for hook in self._hooks:
                     hook()
         return self._joint_angle
 
-    def _move_child(self, child_link, q):
-        """Move ``child_link`` (at ``default_coords``) by the value ``q``."""
+    def _motion(self, q):
+        """The child's pose in the joint frame for the joint value ``q``.
+
+        Returns
+        -------
+        rot : numpy.ndarray
+            3x3 rotation.
+        pos : numpy.ndarray
+            Translation, in the joint frame's axes.
+        """
         raise NotImplementedError
 
     def motion_axes(self):
@@ -1171,9 +1186,9 @@ class OmniWheelJoint(MultiDoFJoint):
             max_angle=max_angle,
             *args, **kwargs)
 
-    def _move_child(self, child_link, q):
-        child_link.translate((q[0], q[1], 0))
-        child_link.rotate(q[2], 'z')
+    def _motion(self, q):
+        return (rotation_matrix(float(q[2]), _UNIT_Z),
+                np.array([q[0], q[1], 0.0]))
 
     def motion_axes(self):
         return [('linear', _UNIT_X),
@@ -1304,10 +1319,10 @@ class PlanarJoint(MultiDoFJoint):
                 self.default_coords).rotate_vector(self.normal)
         return self.default_coords.rotate_vector(self.normal)
 
-    def _move_child(self, child_link, q):
+    def _motion(self, q):
         basis = self._basis
-        child_link.translate(basis[:, 0] * q[0] + basis[:, 1] * q[1])
-        child_link.rotate(q[2], basis[:, 2])
+        return (rotation_matrix(float(q[2]), basis[:, 2]),
+                basis[:, 0] * q[0] + basis[:, 1] * q[1])
 
     def motion_axes(self):
         basis = self._basis
@@ -1352,11 +1367,12 @@ class FloatingJoint(MultiDoFJoint):
     def type(self):
         return 'floating'
 
-    def _move_child(self, child_link, q):
-        child_link.translate((q[0], q[1], q[2]))
-        child_link.rotate(q[3], 'x')
-        child_link.rotate(q[4], 'y')
-        child_link.rotate(q[5], 'z')
+    def _motion(self, q):
+        # body-fixed XYZ: R = Rx(rx) Ry(ry) Rz(rz)
+        rot = np.dot(np.dot(rotation_matrix(float(q[3]), _UNIT_X),
+                            rotation_matrix(float(q[4]), _UNIT_Y)),
+                     rotation_matrix(float(q[5]), _UNIT_Z))
+        return rot, np.array([q[0], q[1], q[2]], dtype=np.float64)
 
     def motion_axes(self):
         # The rotations are body-fixed XYZ (rx, then ry, then rz), so
