@@ -8,6 +8,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 from numpy import testing
 
+from skrobot.coordinates import CascadedCoords
 from skrobot.model import FloatingJoint
 from skrobot.model import Link
 from skrobot.model import PlanarJoint
@@ -227,6 +228,29 @@ class TestUrdfMultiDofJoints(unittest.TestCase):
             '    <limit lower="-1"'))
         with self.assertRaisesRegex(ValueError, 'degrees of freedom'):
             RobotModelFromURDF(urdf=mimic)
+
+    def test_batch_ik_names_a_multi_dof_joint_in_the_chain(self):
+        r = self.robot
+        ee = CascadedCoords(parent=r.tip, pos=(0.1, 0, 0))
+        target = ee.copy_worldcoords()
+        for link_list in ([r.body, r.tip], None):
+            with self.assertRaisesRegex(ValueError, "'float'.*use_base"):
+                r.batch_inverse_kinematics(
+                    [target], move_target=ee, link_list=link_list, stop=5)
+
+    def test_batch_ik_holds_a_multi_dof_joint_above_the_chain(self):
+        r = self.robot
+        q_float = [0.1, 0.2, 0.0, 0.3, -0.2, 0.1]
+        r.float.joint_angle(q_float)
+        ee = CascadedCoords(parent=r.tip, pos=(0.1, 0, 0))
+        r.elbow.joint_angle(0.5)
+        target = ee.copy_worldcoords()
+        r.elbow.joint_angle(0.0)
+        _, success, _ = r.batch_inverse_kinematics(
+            [target], move_target=ee, link_list=[r.tip],
+            rotation_mask=False, stop=50)
+        self.assertTrue(success[0])
+        testing.assert_allclose(r.float.joint_angle(), q_float)
 
 
 if __name__ == '__main__':

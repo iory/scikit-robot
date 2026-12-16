@@ -2,9 +2,11 @@ import copy
 
 import numpy as np
 from numpy import testing
+import pytest
 
 from skrobot.model import FloatingJoint
 from skrobot.model import Link
+from skrobot.model import OmniWheelJoint
 from skrobot.model import PlanarJoint
 from skrobot.model import RotationalJoint
 from skrobot.model.robot_model import RobotModel
@@ -148,3 +150,54 @@ def test_floating_joint_angle_round_trip():
 def test_floating_joint_jacobian_matches_finite_difference():
     q0 = np.array([0.1, -0.2, 0.3, 0.05, -0.08, 0.1, 0.4])
     _jacobian_vs_finite_difference(FloatingJoint, 6, q0)
+
+
+def _planar_with_tilted_normal(**kwargs):
+    return PlanarJoint(normal=[0.3, -0.5, 0.8], **kwargs)
+
+
+def test_tilted_planar_joint_jacobian_matches_finite_difference():
+    q0 = np.array([0.1, -0.2, 0.3, 0.4])
+    _jacobian_vs_finite_difference(_planar_with_tilted_normal, 3, q0)
+
+
+def test_omni_wheel_joint_jacobian_matches_finite_difference():
+    q0 = np.array([0.1, -0.2, 0.3, 0.4])
+    _jacobian_vs_finite_difference(OmniWheelJoint, 3, q0)
+
+
+def test_multi_dof_base_cog_jacobian_matches_finite_difference():
+    """The CoG Jacobian is built from motion_axes(), as calc_jacobian is."""
+    cases = [(_planar_with_tilted_normal, np.array([0.1, -0.2, 0.3])),
+             (OmniWheelJoint, np.array([0.1, -0.2, 0.3])),
+             (FloatingJoint,
+              np.array([0.1, -0.2, 0.3, 0.25, -0.35, 0.2]))]
+    for cls, q0 in cases:
+        robot, base_joint, arm_joint, root_link, end_link = \
+            _build_two_link_robot(cls)
+        root_link.mass = 1.0
+        end_link.mass = 2.0
+        arm_joint.joint_angle(0.4)
+        base_joint.joint_angle(q0)
+        jac = robot.calc_cog_jacobian_from_link_list(
+            link_list=[root_link], translation_axis=True)
+
+        eps = 1e-6
+        num = np.zeros((3, len(q0)))
+        for k in range(len(q0)):
+            for sign in (1, -1):
+                q = q0.copy()
+                q[k] += sign * eps
+                base_joint.joint_angle(q)
+                num[:, k] += sign * robot.update_mass_properties()[
+                    'total_centroid'] / (2 * eps)
+        base_joint.joint_angle(q0)
+        assert np.abs(num).max() > 1e-3
+        testing.assert_allclose(jac, num, atol=1e-6, err_msg=cls.__name__)
+
+
+def test_multi_dof_joint_rejects_a_scalar():
+    for cls in (PlanarJoint, FloatingJoint, OmniWheelJoint):
+        joint = cls(parent_link=Link(), child_link=Link())
+        with pytest.raises(ValueError):
+            joint.joint_angle(0.5)
