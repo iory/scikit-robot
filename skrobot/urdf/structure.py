@@ -241,6 +241,8 @@ def _joint_type_from_object(joint):
         return 'fixed'
     if class_name == 'LinearJoint':
         return 'prismatic'
+    if class_name in ('PlanarJoint', 'FloatingJoint'):
+        return joint.type
     if class_name == 'RotationalJoint':
         min_angle = getattr(joint, 'min_angle', None)
         max_angle = getattr(joint, 'max_angle', None)
@@ -263,15 +265,23 @@ def _structure_from_robot_model(robot):
         if parent is None or joint is None:
             continue
         axis = getattr(joint, 'axis', None)
+        velocity = getattr(joint, 'max_joint_velocity', None)
+        lower = getattr(joint, 'min_angle', None)
+        upper = getattr(joint, 'max_angle', None)
+        if getattr(joint, 'joint_dof', 1) > 1:
+            # As in a URDF: a planar joint's axis is its plane normal, a
+            # floating joint has none, and neither has one scalar limit.
+            axis = getattr(joint, 'normal', None)
+            velocity = lower = upper = None
         joints.append(JointInfo(
             joint.name,
             _joint_type_from_object(joint),
             parent.name,
             link.name,
             axis=_axis_tuple(axis) if axis is not None else None,
-            velocity=getattr(joint, 'max_joint_velocity', None),
-            lower=getattr(joint, 'min_angle', None),
-            upper=getattr(joint, 'max_angle', None)))
+            velocity=velocity,
+            lower=lower,
+            upper=upper))
     links = [link.name for link in robot.link_list]
     link_objects = {link.name: link for link in robot.link_list}
     joint_objects = {link.name: link.joint for link in robot.link_list

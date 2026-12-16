@@ -3859,13 +3859,27 @@ class RobotModel(CascadedLink):
                     max_angle=j.limit.upper,
                     max_joint_torque=j.limit.effort,
                     max_joint_velocity=velocity)
+            elif j.joint_type == 'planar':
+                # The URDF axis is the plane normal. A URDF <limit> holds
+                # one lower/upper pair, which does not say which of the
+                # two translations and the rotation it bounds, so the
+                # joint is left unlimited.
+                joint = PlanarJoint(
+                    normal=j.axis,
+                    name=j.name,
+                    parent_link=link_maps[j.parent],
+                    child_link=link_maps[j.child])
+            elif j.joint_type == 'floating':
+                # 6-DoF; a URDF floating joint has no axis or limits.
+                joint = FloatingJoint(
+                    name=j.name,
+                    parent_link=link_maps[j.parent],
+                    child_link=link_maps[j.child])
             else:
-                # 'floating' (6-DoF) and 'planar' (2-DoF) have no joint
-                # class here, and neither does a type we do not know.
-                # Attach the child rigidly at the joint origin, the pose
-                # Joint.get_child_pose already gives those two at zero
-                # configuration, so the kinematic tree stays whole
-                # instead of leaving the joint unbuilt.
+                # A type we do not know has no joint class here.
+                # Attach the child rigidly at the joint origin so the
+                # kinematic tree stays whole instead of leaving the
+                # joint unbuilt.
                 logger.warning(
                     "Joint '%s' has type '%s', which is not supported. "
                     'Treating it as a fixed joint, so its degrees of '
