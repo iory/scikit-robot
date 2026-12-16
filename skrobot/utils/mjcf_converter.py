@@ -560,6 +560,15 @@ def _emit_body(link, joint_from_parent, urdf, assets, children_map,
     # joint (movable only; fixed joint -> no <joint> element = weld)
     if joint_from_parent is not None and joint_from_parent.joint_type != "fixed":
         jt = joint_from_parent.joint_type
+        if jt not in ("revolute", "continuous", "prismatic"):
+            # A planar or floating joint is not one hinge about its axis;
+            # writing it as one would give a model with other degrees of
+            # freedom and no sign that anything is wrong.
+            raise ValueError(
+                "URDF joint '{}' is of type '{}', which the MJCF converter "
+                "does not support yet (only revolute, continuous, prismatic "
+                "and fixed joints). For a floating root, make it fixed and "
+                "pass floating_base=True.".format(joint_from_parent.name, jt))
         j = {"name": joint_from_parent.name, "pos": "0 0 0",
              "axis": _fmt(joint_from_parent.axis)}
         if jt == "prismatic":

@@ -547,6 +547,34 @@ class CascadedLink(CascadedCoords):
                 return_av[start] = j.joint_angle()
         return return_av
 
+    def angle_vector_index(self, joint):
+        """Where ``joint``'s value starts in :meth:`angle_vector`.
+
+        Use this, not ``joint_list.index(joint)``, to find a joint in an
+        angle vector: the two differ as soon as a planar or floating
+        joint, which takes 3 or 6 entries, comes before it.
+
+        Parameters
+        ----------
+        joint : Joint
+            A joint of ``joint_list``.
+
+        Returns
+        -------
+        index : int
+            ``av[index]`` is the joint's value, or the first of its
+            ``joint_dof`` values for a multi-DoF joint.
+
+        Raises
+        ------
+        ValueError
+            If ``joint`` is not in ``joint_list``.
+        """
+        for j, start, _ in _angle_vector_slots(self.joint_list):
+            if j is joint:
+                return start
+        raise ValueError('{} is not in joint_list'.format(joint))
+
     def forward_kinematics(self, av=None, return_av=None):
         """Compute forward kinematics.
 
@@ -4641,7 +4669,7 @@ class RobotModel(CascadedLink):
         actual_joint_list = []
         for joint in joint_list_without_fixed:
             if joint in robot_joint_list:
-                joint_indices.append(robot_joint_list.index(joint))
+                joint_indices.append(self.angle_vector_index(joint))
                 actual_joint_list.append(joint)
 
         # Use actual joint list (excluding mimic joints) for ndof calculation
@@ -5146,7 +5174,8 @@ class RobotModel(CascadedLink):
         # O(n_union), and the double loop over poses and joints collapses
         # into a single fancy-indexed assignment.
         robot_joint_to_idx = {
-            id(j): k for k, j in enumerate(self.joint_list)}
+            id(j): start for j, start, _
+            in _angle_vector_slots(self.joint_list)}
         union_idx_list = []
         robot_idx_list = []
         for uidx, joint in enumerate(union_refs):

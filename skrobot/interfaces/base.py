@@ -84,6 +84,8 @@ import time as _time
 import numpy as np
 
 from skrobot.model.joint import LinearJoint
+from skrobot.model.robot_model import _angle_vector_length
+from skrobot.model.robot_model import _angle_vector_slots
 
 
 logger = logging.getLogger(__name__)
@@ -99,6 +101,35 @@ _TIME_ROUNDING = 1e-3
 DEFAULT_CONTROLLER = 'default_controller'
 
 
+def reject_multi_dof_joints(robot, backend):
+    """Raise if ``robot`` has a planar or floating joint ``backend`` cannot run.
+
+    For backends that map ``robot.joint_list`` one entry per joint onto a
+    simulator. Without this they fail later with a shape mismatch that
+    names no joint, or run a model whose degrees of freedom differ.
+
+    Parameters
+    ----------
+    robot : skrobot.model.RobotModel
+    backend : str
+        Name used in the message.
+
+    Raises
+    ------
+    ValueError
+        Naming every multi-DoF joint of ``robot.joint_list``.
+    """
+    multi_dof = ['{} ({}, {} DoF)'.format(j.name, type(j).__name__,
+                                           j.joint_dof)
+                 for j in robot.joint_list if j.joint_dof > 1]
+    if multi_dof:
+        raise ValueError(
+            '{} does not support planar or floating joints yet, but the '
+            'robot model has {}. Use the base options of the backend '
+            '(e.g. floating_base / planar_base) for a moving base.'.format(
+                backend, ', '.join(multi_dof)))
+
+
 class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
     """Base class of robot interfaces, independent of any middleware.
 
@@ -110,13 +141,24 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
     controllers : dict[str, list[str]] or None
         Joint groups that can be commanded independently, as
         ``{controller_type: [joint names]}``. ``None`` makes one group,
-        ``'default_controller'``, of every joint in ``robot.joint_list``.
+        ``'default_controller'``, of every single-DoF joint in
+        ``robot.joint_list``; a planar or floating joint cannot be
+        commanded.
     controller_type : str or None
         Group used when a call does not name one. ``None`` takes the first
         key of ``controllers``.
     poll_period : float
         Period [s] at which the default :meth:`_wait_interpolation` checks
         whether the motion is done.
+
+    Notes
+    -----
+    Angle vectors taken and returned are laid out as
+    ``robot.angle_vector()``: a planar or floating joint takes 3 or 6
+    entries. No backend commands or measures such a joint; its entries
+    are ignored in a goal and read from the robot model in a measured
+    vector, so ``robot.angle_vector(ri.angle_vector())`` leaves it where
+    it is.
 
     Attributes
     ----------
@@ -143,7 +185,8 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         the :attr:`_controllers` property.
         """
         if controllers is None:
-            controllers = {DEFAULT_CONTROLLER: list(self._model_joint_names)}
+            controllers = {DEFAULT_CONTROLLER: [
+                j.name for j in self.robot.joint_list if j.joint_dof == 1]}
         if len(controllers) == 0:
             raise ValueError('controllers must name at least one group')
         joints = self._joints
@@ -182,6 +225,23 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
     def _model_joint_names(self):
         """Joint names of the current ``self.robot``, in model order."""
         return [j.name for j in self.robot.joint_list]
+
+    @property
+    def _vector_index(self):
+        """``{joint_name: index}`` of each one-entry joint in an angle vector.
+
+        The one place the interface decides where a joint sits in an angle
+        vector (``robot.angle_vector()`` layout). Planar and floating
+        joints, which take several entries, are not in it.
+        """
+        return {j.name: start for j, start, stop
+                in _angle_vector_slots(self.robot.joint_list)
+                if stop - start == 1}
+
+    @property
+    def _vector_length(self):
+        """Length of an angle vector of ``self.robot``."""
+        return _angle_vector_length(self.robot.joint_list)
 
     # ------------------------------------------------------------------
     # Backend hooks
@@ -335,9 +395,9 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
     def _resolve(self, av, controller_type):
         """Turn a goal into ``(joint_names, positions)`` of one group.
 
-        A vector is in ``robot.joint_list`` order and covers the whole
-        group; a dict names the joints to move, which must all belong to
-        the group.
+        A vector is laid out as ``robot.angle_vector()`` and covers the
+        whole group; a dict names the joints to move, which must all belong
+        to the group.
         """
         group = self._controllers[controller_type]
         if isinstance(av, dict):
@@ -350,14 +410,8 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
             names = [n for n in group if n in av]
             values = np.array([av[n] for n in names], dtype=np.float64)
         else:
-            vector = np.asarray(av, dtype=np.float64)
-            model_names = self._model_joint_names
-            if vector.shape != (len(model_names),):
-                raise ValueError(
-                    'angle vector must have shape ({},) in robot.joint_list '
-                    'order, but got {}'.format(
-                        len(model_names), vector.shape))
-            index = {n: i for i, n in enumerate(model_names)}
+            vector = self._check_vector(av)
+            index = self._vector_index
             names = list(group)
             values = np.array([vector[index[n]] for n in names],
                               dtype=np.float64)
@@ -365,6 +419,17 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
             bad = [n for n, v in zip(names, values) if not np.isfinite(v)]
             raise ValueError('goal is not finite for {}'.format(bad))
         return names, values
+
+    def _check_vector(self, av):
+        """``av`` as a float64 vector, checked against the model's length."""
+        vector = np.asarray(av, dtype=np.float64)
+        length = self._vector_length
+        if vector.shape != (length,):
+            raise ValueError(
+                'angle vector must have shape ({},), laid out as '
+                'robot.angle_vector(), but got {}'.format(
+                    length, vector.shape))
+        return vector
 
     def _diff(self, names, goal, start):
         """``goal - start``, the short way round for continuous joints."""
@@ -427,7 +492,7 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         return {n: self._measured[n] for n in joint_names}
 
     def potentio_vector(self):
-        """Last measured joint angles, in ``robot.joint_list`` order.
+        """Last measured joint angles, laid out as ``robot.angle_vector()``.
 
         Same as :meth:`measured_angle_vector` here. A backend may override
         it for compatibility (the ROS 2 interface returns its model's,
@@ -436,26 +501,32 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         Returns
         -------
         numpy.ndarray
-            ``(len(robot.joint_list),)`` float64 vector.
+            float64 vector, as long as ``robot.angle_vector()``.
         """
         return self.measured_angle_vector()
 
     def measured_angle_vector(self):
-        """Last measured joint angles, unclamped, in ``robot.joint_list`` order.
+        """Last measured joint angles, unclamped, laid out as ``robot.angle_vector()``.
 
         Built from the measured values by joint name, without going through
         the robot model, so an angle past its URDF limit is returned as it
-        is. Joints that have never been measured are ``nan``. Call
-        :meth:`update_robot_state` (or ``angle_vector()``) to refresh.
+        is. Joints that have never been measured are ``nan``. A planar or
+        floating joint is measured by no backend: its entries are the robot
+        model's current value. Call :meth:`update_robot_state` (or
+        ``angle_vector()``) to refresh.
 
         Returns
         -------
         numpy.ndarray
-            ``(len(robot.joint_list),)`` float64 vector.
+            float64 vector, as long as ``robot.angle_vector()``.
         """
-        return np.array([self._measured.get(n, np.nan)
-                         for n in self._model_joint_names],
-                        dtype=np.float64)
+        vector = np.full(self._vector_length, np.nan)
+        for joint, start, stop in _angle_vector_slots(self.robot.joint_list):
+            if stop - start == 1:
+                vector[start] = self._measured.get(joint.name, np.nan)
+            else:
+                vector[start:stop] = joint.joint_angle()
+        return vector
 
     def outside_limits(self, av=None, margin=0.0):
         """Joints whose angle is outside the model's joint limits.
@@ -463,7 +534,7 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         Parameters
         ----------
         av : numpy.ndarray, dict or None
-            Angles to check: a vector in ``robot.joint_list`` order or a
+            Angles to check: a vector laid out as ``robot.angle_vector()`` or a
             ``{joint_name: angle}`` dict. ``None`` checks the last measured
             state.
         margin : float
@@ -482,13 +553,8 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
             self._check_names(list(av))
             angles = av
         else:
-            vector = np.asarray(av, dtype=np.float64)
-            model_names = self._model_joint_names
-            if vector.shape != (len(model_names),):
-                raise ValueError(
-                    'angle vector must have shape ({},), but got {}'.format(
-                        len(model_names), vector.shape))
-            angles = dict(zip(model_names, vector))
+            vector = self._check_vector(av)
+            angles = {n: vector[i] for n, i in self._vector_index.items()}
         result = {}
         joints = self._joints
         for name, angle in angles.items():
@@ -535,7 +601,7 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         Parameters
         ----------
         start_av, end_av : numpy.ndarray or dict
-            Postures, as vectors in ``robot.joint_list`` order or as
+            Postures, as vectors laid out as ``robot.angle_vector()`` or as
             ``{joint_name: angle}`` dicts naming the same joints.
         controller_type : str or None
             Only this group's joints count; ``None`` is
@@ -609,7 +675,7 @@ class RobotInterfaceBase(object, metaclass=abc.ABCMeta):
         Parameters
         ----------
         av : numpy.ndarray, list, dict or None
-            Goal. A vector in ``robot.joint_list`` order moves every joint
+            Goal. A vector laid out as ``robot.angle_vector()`` moves every joint
             of the controller group (other entries are ignored). A
             ``{joint_name: angle}`` dict moves only the joints it names;
             the group's other joints are left alone. ``None`` refreshes and

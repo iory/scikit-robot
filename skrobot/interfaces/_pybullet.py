@@ -9,6 +9,7 @@ from skrobot.coordinates import quaternion2rpy
 from skrobot.coordinates.math import wxyz2xyzw
 from skrobot.coordinates.math import xyzw2wxyz
 from skrobot.interfaces.base import DEFAULT_CONTROLLER
+from skrobot.interfaces.base import reject_multi_dof_joints
 from skrobot.interfaces.base import RobotInterfaceBase
 from skrobot.interpolation import hermite_trajectory
 
@@ -124,6 +125,7 @@ class PybulletRobotInterface(Coordinates, RobotInterfaceBase):
                  connect=1, *args, **kwargs):
         if _check_available() is False:
             raise ImportError('pybullet is not available.')
+        reject_multi_dof_joints(robot, 'PybulletRobotInterface')
         Coordinates.__init__(self, *args, **kwargs)
         if urdf_path is None:
             if robot.urdf_path is not None:

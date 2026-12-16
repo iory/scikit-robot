@@ -22,6 +22,7 @@ from skrobot.coordinates.math import matrix2rpy
 from skrobot.coordinates.math import rotation_matrix_from_rpy
 from skrobot.model.joint import _MimicJointHook
 from skrobot.model.joint import FixedJoint
+from skrobot.model.joint import MultiDoFJoint
 from skrobot.model.link import Link
 from skrobot.model.primitives import Axis
 from skrobot.model.primitives import LineString
@@ -50,6 +51,12 @@ _CHECK_INTERVAL_NOT_GIVEN = object()
 # ``thickness``. Only the latter can express a line width in metres.
 _LINE_SEGMENTS_SUPPORTS_THICKNESS = 'thickness' in inspect.signature(
     viser.SceneApi.add_line_segments).parameters
+
+# Slider half-range around the current value for an unlimited entry of a
+# planar / floating joint: a turn either way for a rotation (as for a
+# continuous joint), this many metres for a translation.
+_UNLIMITED_ROTATION_RANGE = 2 * np.pi
+_UNLIMITED_TRANSLATION_RANGE = 2.0
 
 # Color used for a ``LineString`` that carries no color of its own, matching
 # the fallback used for uncolored point clouds.
@@ -225,6 +232,9 @@ class ViserViewer(_InteractiveViewerMixin):
         self._linkid_to_link = dict()
         self._is_active = True
         self._joint_sliders = dict()
+        # joint_name -> (joint, [slider per degree of freedom]) for planar
+        # and floating joints, whose value is a vector.
+        self._multi_dof_sliders = dict()
         self._joint_folders = dict()
         self._original_joint_limits = dict()  # joint_name -> (min, max)
 
@@ -1549,6 +1559,13 @@ class ViserViewer(_InteractiveViewerMixin):
                         angle = joint.joint_angle()
                         slider.value = float(np.clip(angle, slider.min, slider.max))
                         break
+            for joint in robot_model.joint_list:
+                entry = self._multi_dof_sliders.get(joint.name)
+                if entry is None or entry[0] is not joint:
+                    continue
+                for slider, value in zip(entry[1], joint.joint_angle()):
+                    slider.value = float(
+                        np.clip(value, slider.min, slider.max))
 
     def _sync_ik_targets(self, robot_id: int, exclude: Optional[str] = None):
         """Sync IK target positions with current end-effector poses."""
@@ -2270,6 +2287,10 @@ class ViserViewer(_InteractiveViewerMixin):
                     self._joint_folders[folder_name] = folder
 
                     for joint, short_name in joints:
+                        if isinstance(joint, MultiDoFJoint):
+                            self._add_multi_dof_sliders(
+                                joint, short_name, robot_id)
+                            continue
                         min_angle = joint.min_angle
                         max_angle = joint.max_angle
 
@@ -2315,6 +2336,46 @@ class ViserViewer(_InteractiveViewerMixin):
         # Add joint angle export feature
         self._add_joint_angle_export(robot_model)
 
+    def _add_multi_dof_sliders(self, joint, short_name, robot_id):
+        """One slider per degree of freedom of a planar / floating joint.
+
+        They sit in a folder named after the joint and are labelled by
+        index into the joint value (``[0]``, ``[1]``, ...), in the layout
+        the joint documents.
+        """
+        values = np.asarray(joint.joint_angle(), dtype=np.float64)
+        lower = np.broadcast_to(
+            np.asarray(joint.min_angle, dtype=np.float64), values.shape)
+        upper = np.broadcast_to(
+            np.asarray(joint.max_angle, dtype=np.float64), values.shape)
+        sliders = []
+        with self._server.gui.add_folder(short_name, expand_by_default=False):
+            for k, (kind, _) in enumerate(joint.motion_axes()):
+                if np.isfinite(lower[k]) and np.isfinite(upper[k]):
+                    lo, hi = lower[k], upper[k]
+                    value = np.clip(values[k], lo, hi)
+                else:
+                    half = (_UNLIMITED_TRANSLATION_RANGE if kind == 'linear'
+                            else _UNLIMITED_ROTATION_RANGE)
+                    value = values[k]
+                    lo, hi = value - half, value + half
+                sliders.append(self._server.gui.add_slider(
+                    '[{}]'.format(k), min=float(lo), max=float(hi),
+                    step=0.01, initial_value=float(value)))
+
+        def callback(_):
+            if self._updating_from_ik or self._updating_slider_limits:
+                return
+            joint.joint_angle([s.value for s in sliders])
+            self.redraw()
+            self._sync_ik_targets(robot_id)
+            self._update_all_manipulability_ellipses(robot_id)
+            self._update_dynamic_joint_limits(robot_id)
+
+        for slider in sliders:
+            slider.on_update(callback)
+        self._multi_dof_sliders[joint.name] = (joint, sliders)
+
     def _add_joint_angle_export(self, robot_model: RobotModel):
         """Add GUI for exporting joint angles as Python code."""
         # Only initialize export GUI once
@@ -2346,6 +2407,12 @@ class ViserViewer(_InteractiveViewerMixin):
             for robot_model in self._robot_models.values():
                 for joint in robot_model.joint_list:
                     if isinstance(joint, FixedJoint):
+                        continue
+                    if joint.name in self._multi_dof_sliders:
+                        values = ', '.join(
+                            '{:.6f}'.format(v) for v in joint.joint_angle())
+                        lines.append(
+                            f"{prefix}{joint.name}.joint_angle([{values}])")
                         continue
                     if joint.name not in self._joint_sliders:
                         continue
@@ -2849,7 +2916,7 @@ class ViserViewer(_InteractiveViewerMixin):
             total_points = len(all_target_coords)
             initial_traj = np.zeros((total_points, n_joints))
             joint_indices = [
-                robot_model.joint_list.index(link.joint)
+                robot_model.angle_vector_index(link.joint)
                 for link in link_list
             ]
             for i, (sol, success) in enumerate(
@@ -3163,7 +3230,7 @@ class ViserViewer(_InteractiveViewerMixin):
                 # Build initial angles: full robot angle_vector with
                 # group joints set to nominal pose
                 joint_indices = [
-                    robot_model.joint_list.index(link.joint)
+                    robot_model.angle_vector_index(link.joint)
                     for link in link_list
                 ]
                 nominal_av = robot_model.angle_vector().copy()

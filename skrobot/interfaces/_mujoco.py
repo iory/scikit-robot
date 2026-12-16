@@ -30,6 +30,7 @@ from skrobot.coordinates import Coordinates
 from skrobot.coordinates.math import matrix2quaternion
 from skrobot.coordinates.math import quaternion2matrix
 from skrobot.interfaces import _mujoco_scene
+from skrobot.interfaces.base import reject_multi_dof_joints
 from skrobot.interpolation import hermite_trajectory
 from skrobot.model.joint import LinearJoint
 from skrobot.model.joint import RotationalJoint
@@ -204,6 +205,7 @@ class MujocoRobotInterface(object):
                 'floating_base and planar_base cannot both be set.')
         if wheels and not planar_base:
             raise ValueError('wheels need planar_base=True.')
+        reject_multi_dof_joints(robot, 'MujocoRobotInterface')
         if mujoco is None:
             try:
                 import mujoco
