@@ -1275,11 +1275,19 @@ class FloatingJoint(Joint):
     Joint angle vector layout: [x, y, z, rx, ry, rz]. The translation
     is along the joint frame's (``default_coords``) x, y, z axes; the
     rotational part is then applied as successive rotations about the
-    child link's local x, y, z axes (body-fixed XYZ Euler). It is what
-    a URDF ``floating`` joint loads as (its ``<axis>`` is ignored), and
-    the virtual joint inserted between the world and a robot's
-    root_link so that fullbody inverse kinematics can solve for base
-    pose on uneven terrain (e.g. slopes).
+    child link's local x, y, z axes (body-fixed XYZ Euler), so the
+    child's rotation relative to the joint frame is
+    ``R = Rx(rx) @ Ry(ry) @ Rz(rz)``.
+
+    This is NOT the URDF ``rpy`` order: a URDF ``<origin rpy>`` is
+    roll, pitch, yaw about the fixed x, y, z axes, which is
+    ``Rz(yaw) @ Ry(pitch) @ Rx(roll)``. The same three numbers give a
+    different rotation here whenever more than one of them is non-zero.
+
+    It is what a URDF ``floating`` joint loads as (its ``<axis>`` is
+    ignored), and the virtual joint inserted between the world and a
+    robot's root_link so that fullbody inverse kinematics can solve for
+    base pose on uneven terrain (e.g. slopes).
     """
 
     def __init__(self,
