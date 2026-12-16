@@ -11,3 +11,6 @@ build
 /docs/source/**/reference/**/generated
 
 uv.lock
+
+# written to the working directory by MuJoCo when it logs a warning
+MUJOCO_LOG.TXT

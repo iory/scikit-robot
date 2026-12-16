@@ -58,7 +58,7 @@ def compute_gravity_torque(
         link_list = []
         for link in robot_model.link_list:
             if hasattr(link, 'joint') and link.joint is not None:
-                if link.joint.joint_type != 'fixed':
+                if link.joint.is_movable:
                     link_list.append(link)
 
     n_joints = len(link_list)

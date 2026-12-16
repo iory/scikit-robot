@@ -67,7 +67,7 @@ def extract_dynamics_parameters(robot_model, link_list=None):
         link_list = []
         for link in robot_model.link_list:
             if hasattr(link, 'joint') and link.joint is not None:
-                if link.joint.joint_type != 'fixed':
+                if link.joint.is_movable:
                     link_list.append(link)
 
     n_joints = len(link_list)
@@ -849,7 +849,7 @@ def extract_inverse_dynamics_parameters(robot_model, link_list=None,
         link_list = []
         for link in robot_model.link_list:
             if hasattr(link, 'joint') and link.joint is not None:
-                if link.joint.joint_type != 'fixed':
+                if link.joint.is_movable:
                     link_list.append(link)
 
     # Save original order for later reordering of output
@@ -1151,7 +1151,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
         link_list = []
         for link in robot_model.link_list:
             if hasattr(link, 'joint') and link.joint is not None:
-                if link.joint.joint_type != 'fixed':
+                if link.joint.is_movable:
                     link_list.append(link)
 
     # Extract parameters
@@ -1776,7 +1776,7 @@ def preprocess_external_forces(robot, force_list=None, moment_list=None,
         link_list = []
         for link in robot.link_list:
             if hasattr(link, 'joint') and link.joint is not None:
-                if link.joint.joint_type != 'fixed':
+                if link.joint.is_movable:
                     link_list.append(link)
 
     n_joints = len(link_list)
