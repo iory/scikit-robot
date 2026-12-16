@@ -492,6 +492,21 @@ class Joint(object):
         self._hooks.append(hook)
 
     def register_mimic_joint(self, joint, multiplier, offset):
+        """Make ``joint`` follow this joint as ``multiplier * q + offset``.
+
+        Raises
+        ------
+        ValueError
+            If either joint has more than one degree of freedom: a mimic
+            couples two scalar joint values, and there is no one value
+            of a planar or floating joint to scale.
+        """
+        for j in (self, joint):
+            if j.joint_dof > 1:
+                raise ValueError(
+                    'cannot make {} mimic {}: {} has {} degrees of freedom, '
+                    'and a mimic joint couples single-DoF joints only'
+                    .format(joint, self, j, j.joint_dof))
         # NOTE: use _MimicJointHook callable to avoid using lambda function.
         # Otherwise, lambda function will not be pickled and will not
         # be deepcopied correctly.
