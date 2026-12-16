@@ -515,9 +515,12 @@ class ROSRobotInterfaceBase(object):
             Diff of given angle_vector v0 and v1.
         """
         ret = v0 - v1
-        joint_list = self.robot.joint_list
-        for i in range(len(v0)):
-            joint = joint_list[i]
+        for joint in self.robot.joint_list:
+            # Only a single-DoF joint without limits is a continuous
+            # joint; a planar / floating joint's entries are not wrapped.
+            if joint.joint_dof != 1:
+                continue
+            i = self.robot.angle_vector_index(joint)
             if np.isinf(joint.min_angle) and \
                np.isinf(joint.max_angle):
                 ret[i] = ret[i] % (2 * np.pi)
@@ -719,7 +722,7 @@ class ROSRobotInterfaceBase(object):
 
                 for i in range(len(joints)):
                     joint = joints[i]
-                    idx = self.robot.joint_list.index(joint)
+                    idx = self.robot.angle_vector_index(joint)
                     p = all_positions[idx]
                     v = all_velocities[idx]
                     positions[i] = p
@@ -908,8 +911,11 @@ class ROSRobotInterfaceBase(object):
         joint_list = self.robot.joint_list
         diff_avs = self.sub_angle_vector(end_av, start_av)
         time_list = []
-        for diff_angle, joint in zip(diff_avs, joint_list):
-            if joint.name in unordered_joint_names:
+        for joint in joint_list:
+            # A controller commands single-DoF joints only.
+            if joint.name in unordered_joint_names \
+                    and joint.joint_dof == 1:
+                diff_angle = diff_avs[self.robot.angle_vector_index(joint)]
                 if (isinstance(joint, RotationalJoint)
                     and abs(diff_angle) < 0.0017453292519943296) \
                     or (isinstance(joint, LinearJoint)

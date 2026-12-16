@@ -238,19 +238,51 @@ class TestUrdfMultiDofJoints(unittest.TestCase):
                 r.batch_inverse_kinematics(
                     [target], move_target=ee, link_list=link_list, stop=5)
 
-    def test_batch_ik_holds_a_multi_dof_joint_above_the_chain(self):
+    def test_angle_vector_index(self):
         r = self.robot
-        q_float = [0.1, 0.2, 0.0, 0.3, -0.2, 0.1]
-        r.float.joint_angle(q_float)
+        self.assertEqual(
+            [0, 3, 6, 12],
+            [r.angle_vector_index(j) for j in r.joint_list])
+        with self.assertRaises(ValueError):
+            r.angle_vector_index(PlanarJoint(parent_link=Link(),
+                                             child_link=Link()))
+
+    def _solve_elbow(self, multi_ee):
+        """Batch IK for the elbow, with the floating joint above it."""
+        r = self.robot
+        r.float.joint_angle([0.1, 0.2, 0.0, 0.3, -0.2, 0.1])
         ee = CascadedCoords(parent=r.tip, pos=(0.1, 0, 0))
         r.elbow.joint_angle(0.5)
         target = ee.copy_worldcoords()
         r.elbow.joint_angle(0.0)
-        _, success, _ = r.batch_inverse_kinematics(
-            [target], move_target=ee, link_list=[r.tip],
-            rotation_mask=False, stop=50)
-        self.assertTrue(success[0])
-        testing.assert_allclose(r.float.joint_angle(), q_float)
+        before = r.angle_vector().copy()
+        if multi_ee:
+            solutions, success, _ = r.batch_inverse_kinematics(
+                [[target]], move_target=[ee], link_list=[[r.tip]],
+                rotation_mask=False, stop=50, backend='numpy')
+        else:
+            solutions, success, _ = r.batch_inverse_kinematics(
+                [target], move_target=ee, link_list=[r.tip],
+                rotation_mask=False, stop=50)
+        return before, solutions[0], success[0], ee, target
+
+    def test_batch_ik_puts_the_solution_at_the_joints_entries(self):
+        """The chain's angle goes to its angle-vector entry, not to its
+        position in joint_list, which a floating joint before it shifts."""
+        r = self.robot
+        for multi_ee in (False, True):
+            before, solution, success, ee, target = \
+                self._solve_elbow(multi_ee)
+            self.assertTrue(success)
+            k = r.angle_vector_index(r.elbow)
+            # Solved to the IK tolerance (1 mm at 0.1 m from the elbow),
+            # so near 0.5; the bug left this entry at 0.
+            self.assertAlmostEqual(0.5, float(solution[k]), delta=0.02)
+            testing.assert_allclose(np.delete(solution, k),
+                                    np.delete(before, k), atol=1e-6)
+            r.angle_vector(solution)
+            testing.assert_allclose(ee.worldpos(), target.worldpos(),
+                                    atol=2e-3)
 
 
 if __name__ == '__main__':
