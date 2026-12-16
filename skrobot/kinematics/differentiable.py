@@ -324,11 +324,10 @@ def _reject_multi_dof_joints(link_list):
         if dof > 1:
             raise ValueError(
                 "joint '{}' of link '{}' is a {} with {} degrees of "
-                'freedom, and batch inverse kinematics / differentiable FK '
-                'support single-DoF joints only. Leave it out of link_list '
-                "(it is then held at its current value), or, for a moving "
-                "base, use batch_inverse_kinematics(use_base='planar' or "
-                "'6dof') instead.".format(
+                'freedom, and differentiable FK supports single-DoF joints '
+                'only. RobotModel.batch_inverse_kinematics solves through '
+                'such a joint by splitting it into its single-DoF '
+                'components (see skrobot.model._batch_ik_split).'.format(
                     getattr(joint, 'name', None), getattr(link, 'name', None),
                     type(joint).__name__, dof))
 

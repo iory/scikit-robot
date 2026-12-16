@@ -1020,18 +1020,18 @@ class MultiDoFJoint(Joint):
     Everything that does not depend on how the child moves lives here:
     the default (unlimited) limits, clamping, placing the child from
     ``default_coords``, the hooks, the speed gain and the end-effector
-    Jacobian. A subclass sets ``joint_dof`` and implements two methods,
-    which are the only places its geometry is written down:
+    Jacobian. A subclass sets ``joint_dof`` and implements
+    :meth:`components`, the one place its geometry is written down: the
+    joint is that many single-DoF motions done in turn, each in the frame
+    the earlier ones left. From it come
 
-    - :meth:`_motion` gives the child's pose relative to the joint frame
-      (``default_coords``) for a joint value ``q``;
-    - :meth:`motion_axes` says what a small change of each entry of
-      ``q`` does at the current value: a translation along, or a
-      rotation about, an axis in the joint frame.
-
-    Both the end-effector Jacobian (:meth:`calc_jacobian`) and the CoG
-    Jacobian of :class:`~skrobot.model.RobotModel` are built from
-    :meth:`motion_axes`, so they cannot disagree with each other.
+    - :meth:`_motion`, the child's pose in the joint frame for a value;
+    - :meth:`motion_axes`, what a small change of each entry does at the
+      current value, from which the end-effector Jacobian
+      (:meth:`calc_jacobian`) and the CoG Jacobian of
+      :class:`~skrobot.model.RobotModel` are both built;
+    - the chain of single-DoF joints batch inverse kinematics solves in
+      the joint's place, and the MJCF joints a simulator runs.
     """
 
     joint_dof = None
@@ -1112,6 +1112,20 @@ class MultiDoFJoint(Joint):
                     hook()
         return self._joint_angle
 
+    def components(self):
+        """The single-DoF motions the joint is made of.
+
+        Returns
+        -------
+        components : list of (str, numpy.ndarray)
+            ``joint_dof`` pairs ``(kind, axis)`` in angle-vector order.
+            Entry ``k`` moves the child by ``q[k]``: ``'linear'`` along,
+            or ``'rotational'`` about, ``axis``, a unit 3-vector in the
+            frame the entries before it left (for the first, the joint
+            frame, ``default_coords``).
+        """
+        raise NotImplementedError
+
     def _motion(self, q):
         """The child's pose in the joint frame for the joint value ``q``.
 
@@ -1122,7 +1136,14 @@ class MultiDoFJoint(Joint):
         pos : numpy.ndarray
             Translation, in the joint frame's axes.
         """
-        raise NotImplementedError
+        rot = np.eye(3)
+        pos = np.zeros(3)
+        for (kind, axis), value in zip(self.components(), q):
+            if kind == 'linear':
+                pos = pos + np.dot(rot, axis) * value
+            else:
+                rot = np.dot(rot, rotation_matrix(float(value), axis))
+        return rot, pos
 
     def motion_axes(self):
         """What each entry of the joint value does at the current value.
@@ -1134,9 +1155,17 @@ class MultiDoFJoint(Joint):
             ``kind`` is ``'linear'`` (translation along ``axis``) or
             ``'rotational'`` (rotation about ``axis`` through the child
             link's origin); ``axis`` is a unit 3-vector in the joint
-            frame (``default_coords``).
+            frame (``default_coords``): the component's axis as turned by
+            the rotations before it.
         """
-        raise NotImplementedError
+        rot = np.eye(3)
+        axes = []
+        for (kind, axis), value in zip(self.components(),
+                                       self._joint_angle):
+            axes.append((kind, np.dot(rot, axis)))
+            if kind == 'rotational':
+                rot = np.dot(rot, rotation_matrix(float(value), axis))
+        return axes
 
     def calc_angle_speed_gain(self, dav, i, periodic_time):
         return calc_angle_speed_gain_vector(self, dav, i, periodic_time)
@@ -1186,11 +1215,7 @@ class OmniWheelJoint(MultiDoFJoint):
             max_angle=max_angle,
             *args, **kwargs)
 
-    def _motion(self, q):
-        return (rotation_matrix(float(q[2]), _UNIT_Z),
-                np.array([q[0], q[1], 0.0]))
-
-    def motion_axes(self):
+    def components(self):
         return [('linear', _UNIT_X),
                 ('linear', _UNIT_Y),
                 ('rotational', _UNIT_Z)]
@@ -1319,12 +1344,7 @@ class PlanarJoint(MultiDoFJoint):
                 self.default_coords).rotate_vector(self.normal)
         return self.default_coords.rotate_vector(self.normal)
 
-    def _motion(self, q):
-        basis = self._basis
-        return (rotation_matrix(float(q[2]), basis[:, 2]),
-                basis[:, 0] * q[0] + basis[:, 1] * q[1])
-
-    def motion_axes(self):
+    def components(self):
         basis = self._basis
         return [('linear', basis[:, 0]),
                 ('linear', basis[:, 1]),
@@ -1367,29 +1387,15 @@ class FloatingJoint(MultiDoFJoint):
     def type(self):
         return 'floating'
 
-    def _motion(self, q):
-        # body-fixed XYZ: R = Rx(rx) Ry(ry) Rz(rz)
-        rot = np.dot(np.dot(rotation_matrix(float(q[3]), _UNIT_X),
-                            rotation_matrix(float(q[4]), _UNIT_Y)),
-                     rotation_matrix(float(q[5]), _UNIT_Z))
-        return rot, np.array([q[0], q[1], q[2]], dtype=np.float64)
-
-    def motion_axes(self):
-        # The rotations are body-fixed XYZ (rx, then ry, then rz), so
-        # ry turns about y as already turned by rx, and rz about z as
-        # turned by rx and ry: the columns of Rx(rx) and Rx(rx) Ry(ry).
-        # Using the fixed y and z here makes the ry / rz Jacobian columns
-        # wrong as soon as rx or ry is non-zero.
-        rx = self._joint_angle[3]
-        ry = self._joint_angle[4]
-        c_rx, s_rx = np.cos(rx), np.sin(rx)
-        c_ry, s_ry = np.cos(ry), np.sin(ry)
+    def components(self):
+        # body-fixed XYZ: R = Rx(rx) Ry(ry) Rz(rz), ry about y as turned
+        # by rx and rz about z as turned by both (see motion_axes)
         return [('linear', _UNIT_X),
                 ('linear', _UNIT_Y),
                 ('linear', _UNIT_Z),
                 ('rotational', _UNIT_X),
-                ('rotational', np.array([0.0, c_rx, s_rx])),
-                ('rotational', np.array([s_ry, -s_rx * c_ry, c_rx * c_ry]))]
+                ('rotational', _UNIT_Y),
+                ('rotational', _UNIT_Z)]
 
 
 def calc_joint_angle_min_max_for_limit_calculation(j, kk, jamm=None):

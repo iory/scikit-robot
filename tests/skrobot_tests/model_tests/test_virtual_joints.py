@@ -204,16 +204,21 @@ def test_multi_dof_joint_rejects_a_scalar():
             joint.joint_angle(0.5)
 
 
-def test_batch_ik_names_an_omni_wheel_joint_in_the_chain():
-    """OmniWheelJoint has no type name; the chain is walked by DoF."""
+def test_batch_ik_through_an_omni_wheel_joint():
+    """OmniWheelJoint has no type name; it is split by its components."""
     robot, base_joint, arm_joint, root_link, end_link = \
         _build_two_link_robot(OmniWheelJoint)
     # A tip below end_link, so the chain is walked joint by joint.
     tip = CascadedCoords(parent=end_link, pos=(0.1, 0, 0))
-    with pytest.raises(ValueError, match="'base_joint'.*use_base"):
-        robot.batch_inverse_kinematics(
-            [tip.copy_worldcoords()], move_target=tip,
-            link_list=[root_link, end_link], rotation_mask=False, stop=5)
+    base_joint.joint_angle([0.3, -0.2, 0.4])
+    target = tip.copy_worldcoords()
+    base_joint.joint_angle([0.0, 0.0, 0.0])
+    solutions, success, _ = robot.batch_inverse_kinematics(
+        [target], move_target=tip, link_list=[root_link, end_link],
+        rotation_mask=False, stop=100)
+    assert success[0]
+    robot.angle_vector(solutions[0])
+    testing.assert_allclose(tip.worldpos(), target.worldpos(), atol=1e-3)
 
 
 def test_multi_dof_joint_keeps_a_child_placed_in_world_coordinates():
