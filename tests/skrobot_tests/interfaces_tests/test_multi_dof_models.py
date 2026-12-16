@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 import numpy as np
 from numpy import testing
@@ -106,7 +107,8 @@ class TestFakeInterface(unittest.TestCase):
         self.assertEqual(['elbow'], list(self.ri.outside_limits(av)))
 
 
-class TestSimulatorsRefuseByName(unittest.TestCase):
+class TestMujoco(unittest.TestCase):
+    """A planar / floating joint is one unactuated MJCF joint per DoF."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -114,17 +116,69 @@ class TestSimulatorsRefuseByName(unittest.TestCase):
         with open(self.path, 'w') as f:
             f.write(_urdf_with_masses())
 
-    def test_mjcf_converter(self):
+    def test_mjcf_joints(self):
         from skrobot.urdf import urdf_to_mjcf
-        with self.assertRaisesRegex(ValueError, "'planar_z'.*'planar'"):
-            urdf_to_mjcf(self.path, os.path.join(self.tmp, 'out.xml'))
+        from skrobot.utils.mjcf_converter import mjcf_joint_names
+        out = os.path.join(self.tmp, 'out.xml')
+        urdf_to_mjcf(self.path, out, home={'float': [0, 0, 0.1, 0, 0, 0.2],
+                                           'elbow': 0.3})
+        root = ET.parse(out).getroot()
+        joints = {j.get('name'): j for j in root.iter('joint')}
+        names = mjcf_joint_names('float', 'floating')
+        self.assertEqual(['float__{}'.format(k) for k in range(6)], names)
+        self.assertEqual(['slide'] * 3 + ['hinge'] * 3,
+                         [joints[n].get('type') for n in names])
+        # the plane normal +y: u, v in the xz plane, the hinge about y
+        planar_y = [joints['planar_y__{}'.format(k)] for k in range(3)]
+        testing.assert_allclose(
+            [float(x) for x in planar_y[2].get('axis').split()], [0, 1, 0])
+        # not actuated
+        actuated = {a.get('joint') for a in root.iter('position')}
+        self.assertEqual({'elbow'}, actuated)
+        # the home keyframe spreads the floating joint's 6 values
+        qpos = [float(x) for x in root.find('keyframe/key').get('qpos')
+                .split()]
+        self.assertEqual(3 + 3 + 6 + 1, len(qpos))
+        testing.assert_allclose(qpos[6:], [0, 0, 0.1, 0, 0, 0.2, 0.3])
 
-    def test_mujoco_interface(self):
+    def test_simulation_matches_the_model(self):
+        mujoco = pytest.importorskip('mujoco')
+        from skrobot.interfaces import MujocoRobotInterface
+        robot = RobotModelFromURDF(urdf_file=self.path)
+        ri = MujocoRobotInterface(robot, urdf_path=self.path)
+        self.assertEqual(robot.angle_vector().shape, ri.angle_vector().shape)
+        rng = np.random.default_rng(0)
+        for _ in range(10):
+            av = robot.angle_vector().copy()
+            av[:12] = rng.normal(size=12) * 0.5
+            robot.angle_vector(av)
+            ri.reset(robot.angle_vector())
+            for link in robot.link_list:
+                body = mujoco.mj_name2id(
+                    ri.model, mujoco.mjtObj.mjOBJ_BODY, link.name)
+                testing.assert_allclose(ri.data.xpos[body], link.worldpos(),
+                                        atol=1e-9, err_msg=link.name)
+                testing.assert_allclose(
+                    ri.data.xmat[body].reshape(3, 3), link.worldrot(),
+                    atol=1e-9, err_msg=link.name)
+
+    def test_the_elbow_is_commanded_and_the_base_is_passive(self):
         pytest.importorskip('mujoco')
         from skrobot.interfaces import MujocoRobotInterface
         robot = RobotModelFromURDF(urdf_file=self.path)
-        with self.assertRaisesRegex(ValueError, 'planar_z.*float'):
-            MujocoRobotInterface(robot, urdf_path=self.path)
+        ri = MujocoRobotInterface(robot, urdf_path=self.path,
+                                  gravity_compensation=False)
+        ri.reset(np.zeros(13))
+        k = robot.angle_vector_index(robot.elbow)
+        goal = np.zeros(13)
+        goal[k] = 0.6
+        goal[6:12] = 1.0  # not commanded: ignored
+        ri.angle_vector(goal, 0.5)
+        ri.wait_interpolation()
+        av = ri.angle_vector()
+        self.assertAlmostEqual(0.6, av[k], places=2)
+        # the floating joint falls under gravity
+        self.assertLess(av[8], -0.5)
 
 
 class _Slider(object):

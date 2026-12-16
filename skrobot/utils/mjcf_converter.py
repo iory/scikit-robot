@@ -10,6 +10,9 @@ mimic couplings) and emits a clean MJCF:
 * URDF link tree -> MuJoCo ``<body>`` tree (a fixed joint simply produces a body
   with no ``<joint>``, i.e. a weld -- no collapsing needed).
 * revolute/continuous -> ``hinge``, prismatic -> ``slide`` (limits -> range).
+* planar -> two ``slide`` and a ``hinge``, floating -> three ``slide`` and
+  three ``hinge``, in the joint's body, unlimited and unactuated: one MJCF
+  joint per entry of the skrobot joint's value (see ``mjcf_joint_names``).
 * URDF ``<inertial>`` -> MJCF ``<inertial ... fullinertia=...>``.
 * box/cylinder/sphere primitives and meshes -> geoms; meshes exported to STL
   assets and referenced from ``<asset>``. A textured sub-mesh (an OBJ + MTL
@@ -43,6 +46,7 @@ import numpy as np
 
 from skrobot.coordinates.math import matrix2translation_quaternion_wxyz
 from skrobot.coordinates.math import quaternion2matrix
+from skrobot.model.joint import _plane_basis
 
 
 logger = logging.getLogger(__name__)
@@ -497,6 +501,75 @@ def _backemf_damping(limit):
     return float(effort) / float(velocity)
 
 
+# URDF joint types written as one MJCF joint per degree of freedom, all in
+# the joint's body, in skrobot's angle-vector order. MuJoCo applies the
+# joints of a body in turn, each in the frame the earlier ones left, which
+# is how skrobot composes these joints: PlanarJoint's [u, v, theta] and
+# FloatingJoint's [x, y, z, rx, ry, rz] (translation, then body-fixed XYZ).
+# Unlike a <freejoint>, this works at any depth of the tree.
+_MULTI_DOF_JOINT_DOF = {"planar": 3, "floating": 6}
+
+
+def mjcf_joint_names(name, joint_type):
+    """Names of the MJCF joints a URDF joint is written as.
+
+    Parameters
+    ----------
+    name : str
+        URDF joint name.
+    joint_type : str
+        URDF joint type.
+
+    Returns
+    -------
+    names : list[str]
+        ``[name]`` for a single-DoF joint; for a planar or floating joint
+        one name per degree of freedom, ``name__0``, ``name__1``, ..., in
+        the order of the skrobot joint's angle-vector entries.
+    """
+    dof = _MULTI_DOF_JOINT_DOF.get(joint_type)
+    if dof is None:
+        return [name]
+    return ["{}__{}".format(name, k) for k in range(dof)]
+
+
+def _multi_dof_components(joint):
+    """``(mjcf_type, axis)`` of each MJCF joint of a planar / floating joint."""
+    if joint.joint_type == "planar":
+        # the URDF axis is the plane normal, as skrobot's PlanarJoint takes it
+        basis = _plane_basis(joint.axis)
+        return [("slide", basis[:, 0]), ("slide", basis[:, 1]),
+                ("hinge", basis[:, 2])]
+    eye = np.eye(3)
+    return ([("slide", eye[k]) for k in range(3)]
+            + [("hinge", eye[k]) for k in range(3)])
+
+
+def _expand_home(home, urdf):
+    """``home`` keyed by MJCF joint name.
+
+    A planar / floating joint may be given by its URDF name with a 3 / 6
+    sequence (its skrobot angle-vector entries); it is spread over its
+    MJCF joints.
+    """
+    if home is None:
+        return None
+    types = {j.name: j.joint_type for j in urdf.joints}
+    expanded = {}
+    for name, value in home.items():
+        names = mjcf_joint_names(name, types.get(name))
+        if len(names) == 1:
+            expanded[name] = value
+            continue
+        values = np.asarray(value, dtype=float).reshape(-1)
+        if values.shape != (len(names),):
+            raise ValueError(
+                "home['{}'] needs {} values for a {} joint, got {}".format(
+                    name, len(names), types[name], values.size))
+        expanded.update(zip(names, values))
+    return expanded
+
+
 def _is_frame(link, joint_from_parent, urdf, children_map):
     """Whether ``link`` is a pure frame: hung from its parent by a fixed
     joint, with no geometry and no mass of its own, and nothing but frames
@@ -558,17 +631,28 @@ def _emit_body(link, joint_from_parent, urdf, assets, children_map,
         ET.SubElement(body, "freejoint", {"name": "floating_base"})
 
     # joint (movable only; fixed joint -> no <joint> element = weld)
-    if joint_from_parent is not None and joint_from_parent.joint_type != "fixed":
+    if joint_from_parent is not None \
+            and joint_from_parent.joint_type in _MULTI_DOF_JOINT_DOF:
+        # One unlimited, unactuated MJCF joint per degree of freedom: a
+        # URDF <limit> does not say which entry it bounds, and robot
+        # interfaces do not command these joints.
+        names = mjcf_joint_names(joint_from_parent.name,
+                                 joint_from_parent.joint_type)
+        for name, (kind, axis) in zip(
+                names, _multi_dof_components(joint_from_parent)):
+            ET.SubElement(body, "joint", {
+                "name": name, "type": kind, "pos": "0 0 0",
+                "axis": _fmt(axis)})
+            qpos_layout.append(name)
+    elif joint_from_parent is not None \
+            and joint_from_parent.joint_type != "fixed":
         jt = joint_from_parent.joint_type
         if jt not in ("revolute", "continuous", "prismatic"):
-            # A planar or floating joint is not one hinge about its axis;
-            # writing it as one would give a model with other degrees of
-            # freedom and no sign that anything is wrong.
+            # Not one hinge about its axis; writing it as one would give a
+            # model with other degrees of freedom and no sign of it.
             raise ValueError(
                 "URDF joint '{}' is of type '{}', which the MJCF converter "
-                "does not support yet (only revolute, continuous, prismatic "
-                "and fixed joints). For a floating root, make it fixed and "
-                "pass floating_base=True.".format(joint_from_parent.name, jt))
+                "does not support".format(joint_from_parent.name, jt))
         j = {"name": joint_from_parent.name, "pos": "0 0 0",
              "axis": _fmt(joint_from_parent.axis)}
         if jt == "prismatic":
@@ -684,8 +768,9 @@ def _ground_clearance(worldbody, assets, home):
             rot = parent_rot @ quaternion2matrix(
                 _attr_floats(body, "quat", "1 0 0 0"))
             pos = parent_pos + parent_rot @ _attr_floats(body, "pos", "0 0 0")
-            joint = body.find("joint")
-            if joint is not None:
+            # every joint of the body, in turn (a planar / floating
+            # joint is several)
+            for joint in body.findall("joint"):
                 angle = float(home.get(joint.get("name"), 0.0))
                 axis = _attr_floats(joint, "axis", "0 0 1")
                 if joint.get("type") == "slide":
@@ -988,6 +1073,7 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
 
     # home keyframe: qpos = [free-joint (7)] + one entry per movable joint,
     # in creation order (qpos_layout). Joints absent from `home` default to 0.
+    home = _expand_home(home, urdf)
     if home is not None:
         if home_base_height == "auto":
             home_base_height = _ground_clearance(worldbody, assets, home)
