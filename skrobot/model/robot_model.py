@@ -31,6 +31,7 @@ from skrobot.coordinates.math import quaternion2matrix
 from skrobot.coordinates.math import rpy2quaternion
 from skrobot.coordinates.math import select_by_mask
 from skrobot.coordinates.math import skew_symmetric_matrix
+from skrobot.kinematics.differentiable import _reject_multi_dof_joints
 from skrobot.model.joint import calc_target_joint_dimension
 from skrobot.model.joint import calc_target_joint_dimension_from_link_list
 from skrobot.model.joint import FixedJoint
@@ -4458,6 +4459,7 @@ class RobotModel(CascadedLink):
             link = getattr(link, 'parent_link', None)
         listed = set(id(lk) for lk in link_list)
         if link is None or not listed <= set(id(lk) for lk in path + [link]):
+            _reject_multi_dof_joints(link_list)
             return list(link_list), []
         path.append(link)
         chain, held, moved = [], [], set()
@@ -4474,7 +4476,10 @@ class RobotModel(CascadedLink):
             else:
                 held.append(joint)
         if not chain:
-            return list(link_list), []
+            chain, held = list(link_list), []
+        # The solver reads one value per link before it builds anything;
+        # say which joint it cannot model instead of failing in numpy.
+        _reject_multi_dof_joints(chain)
         return chain, held
 
     @staticmethod

@@ -305,6 +305,34 @@ def _select_best_attempts(solutions, success_flags, errors, n_targets, attempts_
     return best_solutions, best_success, best_errors
 
 
+def _reject_multi_dof_joints(link_list):
+    """Raise if a joint of ``link_list`` has more than one degree of freedom.
+
+    The differentiable FK models every joint as one scalar value about or
+    along one axis, so a planar or floating joint in the chain cannot be
+    represented. Without this check it fails later inside numpy with a
+    message that does not name the joint.
+
+    Raises
+    ------
+    ValueError
+        Naming the first such joint.
+    """
+    for link in link_list:
+        joint = getattr(link, 'joint', None)
+        dof = getattr(joint, 'joint_dof', 1)
+        if dof > 1:
+            raise ValueError(
+                "joint '{}' of link '{}' is a {} with {} degrees of "
+                'freedom, and batch inverse kinematics / differentiable FK '
+                'support single-DoF joints only. Leave it out of link_list '
+                "(it is then held at its current value), or, for a moving "
+                "base, use batch_inverse_kinematics(use_base='planar' or "
+                "'6dof') instead.".format(
+                    getattr(joint, 'name', None), getattr(link, 'name', None),
+                    type(joint).__name__, dof))
+
+
 def extract_fk_parameters(robot_model, link_list, move_target):
     """Extract FK parameters from a robot model for differentiable computation.
 
@@ -343,6 +371,7 @@ def extract_fk_parameters(robot_model, link_list, move_target):
     >>> print(fk_params['n_joints'])
     7
     """
+    _reject_multi_dof_joints(link_list)
     n_joints = len(link_list)
 
     # Save original joint angles
