@@ -910,7 +910,7 @@ def _resolve_link_list(robot_model, move_target, link_list, joint_list):
     # between movable joints into the static transforms.
     link_list = [link for link in link_list
                  if link.joint is not None
-                 and link.joint.joint_type != 'fixed']
+                 and link.joint.is_movable]
     if not link_list:
         raise ValueError('The chain to move_target has no movable joint')
     return link_list

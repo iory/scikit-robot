@@ -4465,7 +4465,7 @@ class RobotModel(CascadedLink):
         chain, held, moved = [], [], set()
         for link in reversed(path):
             joint = link.joint
-            if joint is None or joint.joint_type == 'fixed':
+            if joint is None or not joint.is_movable:
                 continue
             mimic = getattr(joint, 'mimic', None)
             parent = mimic.get('joint') if isinstance(mimic, dict) else None

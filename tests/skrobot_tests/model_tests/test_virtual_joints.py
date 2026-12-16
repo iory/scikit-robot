@@ -4,6 +4,7 @@ import numpy as np
 from numpy import testing
 import pytest
 
+from skrobot.coordinates import CascadedCoords
 from skrobot.model import FloatingJoint
 from skrobot.model import Link
 from skrobot.model import OmniWheelJoint
@@ -201,3 +202,15 @@ def test_multi_dof_joint_rejects_a_scalar():
         joint = cls(parent_link=Link(), child_link=Link())
         with pytest.raises(ValueError):
             joint.joint_angle(0.5)
+
+
+def test_batch_ik_names_an_omni_wheel_joint_in_the_chain():
+    """OmniWheelJoint has no type name; the chain is walked by DoF."""
+    robot, base_joint, arm_joint, root_link, end_link = \
+        _build_two_link_robot(OmniWheelJoint)
+    # A tip below end_link, so the chain is walked joint by joint.
+    tip = CascadedCoords(parent=end_link, pos=(0.1, 0, 0))
+    with pytest.raises(ValueError, match="'base_joint'.*use_base"):
+        robot.batch_inverse_kinematics(
+            [tip.copy_worldcoords()], move_target=tip,
+            link_list=[root_link, end_link], rotation_mask=False, stop=5)
