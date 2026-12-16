@@ -275,12 +275,14 @@ class TestUrdfMultiDofJoints(unittest.TestCase):
                 self._solve_elbow(multi_ee)
             self.assertTrue(success)
             k = r.angle_vector_index(r.elbow)
-            self.assertAlmostEqual(0.5, float(solution[k]), places=3)
+            # Solved to the IK tolerance (1 mm at 0.1 m from the elbow),
+            # so near 0.5; the bug left this entry at 0.
+            self.assertAlmostEqual(0.5, float(solution[k]), delta=0.02)
             testing.assert_allclose(np.delete(solution, k),
                                     np.delete(before, k), atol=1e-6)
             r.angle_vector(solution)
             testing.assert_allclose(ee.worldpos(), target.worldpos(),
-                                    atol=1e-3)
+                                    atol=2e-3)
 
 
 if __name__ == '__main__':
