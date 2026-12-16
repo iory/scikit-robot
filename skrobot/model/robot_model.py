@@ -32,6 +32,9 @@ from skrobot.coordinates.math import rpy2quaternion
 from skrobot.coordinates.math import select_by_mask
 from skrobot.coordinates.math import skew_symmetric_matrix
 from skrobot.kinematics.differentiable import _reject_multi_dof_joints
+from skrobot.model._batch_ik_split import has_multi_dof_joint
+from skrobot.model._batch_ik_split import restore_multi_dof_joints
+from skrobot.model._batch_ik_split import split_multi_dof_joints
 from skrobot.model.joint import calc_target_joint_dimension
 from skrobot.model.joint import calc_target_joint_dimension_from_link_list
 from skrobot.model.joint import FixedJoint
@@ -4226,7 +4229,11 @@ class RobotModel(CascadedLink):
             (Legacy) List of links from root to target; each link's
             ``link.joint`` is actuated.  Equivalent to ``joint_list`` (the
             recommended spelling).  If None, automatically computed from
-            move_target.
+            move_target. A planar or floating joint among them is solved
+            for as its single-DoF components, in its entries of the
+            returned angle vectors; with ``initial_angles`` given as an
+            array or ``joint_weights`` by name, each component counts as
+            one joint, named ``<joint name>__<k>``.
         position_mask : str, bool, list, numpy.ndarray, or None
             Specifies which position axes to CONSTRAIN.
             - True: constrain all axes (default)
@@ -4437,7 +4444,25 @@ class RobotModel(CascadedLink):
             warnings.warn(
                 'base_weight is ignored when use_base is False',
                 RuntimeWarning)
+        # A planar / floating joint in the chain is solved as the
+        # single-DoF joints it is made of (see _batch_ik_split).
+        _split_state = None
         try:
+            if link_list is None:
+                resolved_mt = (
+                    self._default_move_target('batch_inverse_kinematics')
+                    if move_target is None else move_target)
+                if isinstance(resolved_mt, list):
+                    link_list = [self.link_lists(mt.parent)
+                                 for mt in resolved_mt]
+                else:
+                    link_list = self.link_lists(resolved_mt.parent)
+            nested = len(link_list) > 0 and isinstance(link_list[0], list)
+            link_lists = link_list if nested else [link_list]
+            if has_multi_dof_joint(link_lists):
+                _split_state = split_multi_dof_joints(self, link_lists)
+                link_list = (_split_state['link_lists'] if nested
+                             else _split_state['link_lists'][0])
             result = self._batch_inverse_kinematics_impl(
                 target_coords, move_target, link_list,
                 rotation_mask, position_mask, rotation_mirror, stop, thre,
@@ -4448,12 +4473,26 @@ class RobotModel(CascadedLink):
                 joint_weights=joint_weights,
                 retry_seed=retry_seed,
                 _base_state=_base_state,
+                _split_state=_split_state,
                 base_weight=base_weight,
                 **kwargs)
         finally:
+            if _split_state is not None:
+                restore_multi_dof_joints(_split_state)
             if _base_state is not None:
                 self._detach_batch_virtual_base_chain(_base_state)
         return result
+
+    def _batch_ik_av_index(self, split_state):
+        """``{id(joint): angle-vector index}`` for the joints batch IK
+        solves: the robot's single-DoF joints, and those a planar or
+        floating joint was split into for the solve."""
+        av_index = {id(joint): start for joint, start, stop
+                    in _angle_vector_slots(self.joint_list)
+                    if joint.joint_dof == 1}
+        if split_state is not None:
+            av_index.update(split_state['av_index'])
+        return av_index
 
     @staticmethod
     def _batch_ik_chain(link_list, move_target):
@@ -4560,6 +4599,7 @@ class RobotModel(CascadedLink):
 
         # Fullbody IK state threaded from the public wrapper.
         _base_state = kwargs.pop('_base_state', None)
+        _split_state = kwargs.pop('_split_state', None)
         _base_weight = kwargs.pop('base_weight', None)
 
         # Auto-select backend: prefer JAX if available, fallback to NumPy
@@ -4602,7 +4642,8 @@ class RobotModel(CascadedLink):
                 select_closest_to_initial=select_closest_to_initial,
                 joint_weights=joint_weights,
                 retry_seed=retry_seed,
-                _base_state=_base_state, **kwargs)
+                _base_state=_base_state, _split_state=_split_state,
+                **kwargs)
         if link_list_is_nested and len(link_list) > 1:
             raise ValueError(
                 "Ambiguous batch_inverse_kinematics inputs: link_list has {} "
@@ -4664,12 +4705,12 @@ class RobotModel(CascadedLink):
         joint_list_without_fixed = self.joint_list_from_link_list(single_link_list, ignore_fixed_joint=True)
 
         # Map kinematic chain joints to full robot joint indices
-        robot_joint_list = self.joint_list
+        av_index = self._batch_ik_av_index(_split_state)
         joint_indices = []
         actual_joint_list = []
         for joint in joint_list_without_fixed:
-            if joint in robot_joint_list:
-                joint_indices.append(self.angle_vector_index(joint))
+            if id(joint) in av_index:
+                joint_indices.append(av_index[id(joint)])
                 actual_joint_list.append(joint)
 
         # Use actual joint list (excluding mimic joints) for ndof calculation
@@ -4734,7 +4775,7 @@ class RobotModel(CascadedLink):
         # angles when it was built, so it is built again once they have
         # moved. Its base pose is fixed in it too; when only the base has
         # moved since, the targets are moved into the frame it was built in.
-        if _base_state is None:
+        if _base_state is None and _split_state is None:
             cache_key = (
                 tuple(id(link) for link in single_link_list),
                 id(single_move_target),
@@ -4992,6 +5033,7 @@ class RobotModel(CascadedLink):
         from skrobot.kinematics.differentiable import create_batch_ik_solver
 
         _base_state = kwargs.pop('_base_state', None)
+        _split_state = kwargs.pop('_split_state', None)
         _base_weight = kwargs.pop('base_weight', None)
 
         if backend is None:
@@ -5052,7 +5094,7 @@ class RobotModel(CascadedLink):
         chains = [self._batch_ik_chain(ll, mt)
                   for ll, mt in zip(link_list, move_target)]
         link_list = [chain for chain, _ in chains]
-        if _base_state is None:
+        if _base_state is None and _split_state is None:
             cache_key = (
                 tuple(tuple(id(link) for link in ll) for ll in link_list),
                 tuple(id(mt) for mt in move_target),
@@ -5173,9 +5215,7 @@ class RobotModel(CascadedLink):
         # dict turns the O(n_union * n_robot_joints) membership test into
         # O(n_union), and the double loop over poses and joints collapses
         # into a single fancy-indexed assignment.
-        robot_joint_to_idx = {
-            id(j): start for j, start, _
-            in _angle_vector_slots(self.joint_list)}
+        robot_joint_to_idx = self._batch_ik_av_index(_split_state)
         union_idx_list = []
         robot_idx_list = []
         for uidx, joint in enumerate(union_refs):

@@ -229,14 +229,65 @@ class TestUrdfMultiDofJoints(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'degrees of freedom'):
             RobotModelFromURDF(urdf=mimic)
 
-    def test_batch_ik_names_a_multi_dof_joint_in_the_chain(self):
+    def _poses(self):
+        return [(link.worldpos().copy(), link.worldrot().copy())
+                for link in self.robot.link_list]
+
+    def test_batch_ik_through_the_floating_joint(self):
+        """The floating joint in the chain is solved for, and the model
+        is left as it was."""
         r = self.robot
         ee = CascadedCoords(parent=r.tip, pos=(0.1, 0, 0))
-        target = ee.copy_worldcoords()
-        for link_list in ([r.body, r.tip], None):
-            with self.assertRaisesRegex(ValueError, "'float'.*use_base"):
-                r.batch_inverse_kinematics(
-                    [target], move_target=ee, link_list=link_list, stop=5)
+        rng = np.random.default_rng(0)
+        targets = []
+        for _ in range(4):
+            r.float.joint_angle(rng.normal(size=6) * 0.4)
+            r.elbow.joint_angle(rng.uniform(-0.8, 0.8))
+            targets.append(ee.copy_worldcoords())
+        r.angle_vector(np.zeros(13))
+        before, poses = r.angle_vector().copy(), self._poses()
+        for multi_ee in (False, True):
+            for link_list in ([r.body, r.tip], None):
+                if multi_ee:
+                    solutions, success, _ = r.batch_inverse_kinematics(
+                        [targets], move_target=[ee],
+                        link_list=None if link_list is None
+                        else [link_list], stop=100, backend='numpy')
+                else:
+                    solutions, success, _ = r.batch_inverse_kinematics(
+                        targets, move_target=ee, link_list=link_list,
+                        stop=100)
+                self.assertTrue(all(success))
+                testing.assert_array_equal(r.angle_vector(), before)
+                for (p0, r0), (p1, r1) in zip(poses, self._poses()):
+                    testing.assert_array_equal(p0, p1)
+                    testing.assert_array_equal(r0, r1)
+                for solution, target in zip(solutions, targets):
+                    r.angle_vector(solution)
+                    testing.assert_allclose(ee.worldpos(),
+                                            target.worldpos(), atol=1e-3)
+                    testing.assert_allclose(ee.worldrot(),
+                                            target.worldrot(), atol=1e-2)
+                r.angle_vector(before)
+
+    def test_batch_ik_through_a_tilted_planar_joint(self):
+        r = self.robot
+        tip = r.slider_y_tip
+        rng = np.random.default_rng(1)
+        targets = []
+        for _ in range(3):
+            r.planar_y.joint_angle(rng.normal(size=3) * 0.3)
+            targets.append(tip.copy_worldcoords())
+        r.angle_vector(np.zeros(13))
+        solutions, success, _ = r.batch_inverse_kinematics(
+            targets, move_target=tip, link_list=[r.slider_y], stop=100)
+        self.assertTrue(all(success))
+        for solution, target in zip(solutions, targets):
+            r.angle_vector(solution)
+            testing.assert_allclose(tip.worldpos(), target.worldpos(),
+                                    atol=1e-3)
+            testing.assert_allclose(tip.worldrot(), target.worldrot(),
+                                    atol=1e-2)
 
     def test_angle_vector_index(self):
         r = self.robot
