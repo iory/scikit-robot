@@ -38,6 +38,7 @@ from skrobot.model.joint import FloatingJoint
 from skrobot.model.joint import joint_angle_limit_nspace
 from skrobot.model.joint import joint_angle_limit_weight
 from skrobot.model.joint import LinearJoint
+from skrobot.model.joint import MultiDoFJoint
 from skrobot.model.joint import PlanarJoint
 from skrobot.model.joint import RotationalJoint
 from skrobot.model.link import find_link_path
@@ -84,20 +85,41 @@ def _is_resolved_mask_list(val):
     return isinstance(first, np.ndarray) and first.shape == (3,)
 
 
-def _angle_vector_width(joint):
-    """Entries ``joint`` takes in an angle vector.
+def _angle_vector_slots(joint_list):
+    """Where each joint's entries sit in an angle vector.
 
-    A multi-DoF joint (planar, floating) takes one per degree of freedom;
-    every other joint one, as it always has (a fixed joint put in a
-    joint_list keeps its slot).
+    The one place the angle-vector layout is decided; everything that
+    reads or writes an angle vector (``angle_vector``, the joint limit
+    vectors, the joint limit table) goes through it.
+
+    A joint takes ``joint_dof`` entries, except a fixed joint put in a
+    joint_list, which keeps one (always 0) as it always has. This is not
+    the Jacobian column layout (:func:`calc_target_joint_dimension`), in
+    which a fixed joint takes no column.
+
+    Parameters
+    ----------
+    joint_list : list of Joint
+
+    Returns
+    -------
+    slots : list of (Joint, int, int)
+        ``(joint, start, stop)``: the joint's entries are
+        ``av[start:stop]``. ``stop - start > 1`` exactly for a joint
+        whose value is a vector.
     """
-    dof = joint.joint_dof
-    return dof if dof > 1 else 1
+    slots = []
+    start = 0
+    for joint in joint_list:
+        stop = start + max(joint.joint_dof, 1)
+        slots.append((joint, start, stop))
+        start = stop
+    return slots
 
 
 def _angle_vector_length(joint_list):
     """Length of the angle vector of ``joint_list``."""
-    return sum(_angle_vector_width(j) for j in joint_list)
+    return sum(max(j.joint_dof, 1) for j in joint_list)
 
 
 class CascadedLink(CascadedCoords):
@@ -508,22 +530,20 @@ class CascadedLink(CascadedCoords):
         if av is not None:
             av = np.array(av)
 
-        index = 0
-        for j in self.joint_list:
-            dof = j.joint_dof
+        for j, start, stop in _angle_vector_slots(self.joint_list):
+            is_vector = stop - start > 1
             if av is not None:
                 if not (j.joint_min_max_table is None
                         or j.joint_min_max_target is None):
-                    av = self.calc_joint_angle_from_min_max_table(index, j, av)
-                elif dof > 1:
-                    j.joint_angle(av[index:index + dof])
+                    av = self.calc_joint_angle_from_min_max_table(start, j, av)
+                elif is_vector:
+                    j.joint_angle(av[start:stop])
                 else:
-                    j.joint_angle(av[index])
-            if dof > 1:
-                return_av[index:index + dof] = j.joint_angle()
-            elif dof == 1:
-                return_av[index] = j.joint_angle()
-            index += _angle_vector_width(j)
+                    j.joint_angle(av[start])
+            if is_vector:
+                return_av[start:stop] = j.joint_angle()
+            elif j.joint_dof == 1:
+                return_av[start] = j.joint_angle()
         return return_av
 
     def forward_kinematics(self, av=None, return_av=None):
@@ -580,14 +600,15 @@ class CascadedLink(CascadedCoords):
         if j.joint_dof == 1 and \
            j.joint_min_max_target.joint_dof == 1:
             # find index of joint-min-max-target in the angle vector
-            ii = 0
-            k = 0
-            jj = self.joint_list[k]
-
-            while not jj == j.joint_min_max_target:
-                ii += _angle_vector_width(jj)
-                k += 1
-                jj = self.joint_list[k]
+            jj = j.joint_min_max_target
+            starts = [start for joint, start, _
+                      in _angle_vector_slots(self.joint_list)
+                      if joint is jj]
+            if not starts:
+                raise ValueError(
+                    'joint limit table of {} refers to {}, which is not '
+                    'in joint_list'.format(j, jj))
+            ii = starts[0]
             tmp_joint_angle = av[index]
             tmp_target_joint_angle = av[ii]
             tmp_joint_min_angle = j.joint_min_max_table_min_angle(
@@ -4067,14 +4088,11 @@ class RobotModel(CascadedLink):
 
     def _angle_vector_limits(self, attr):
         """Per-entry ``attr`` limits, laid out as :meth:`angle_vector`."""
-        values = []
-        for joint in self.joint_list:
-            limit = getattr(joint, attr)
-            if joint.joint_dof > 1:
-                values.extend(np.asarray(limit, dtype=np.float64).flatten())
-            else:
-                values.append(limit)
-        return np.array(values, dtype=np.float64)
+        slots = _angle_vector_slots(self.joint_list)
+        values = np.empty(slots[-1][2] if slots else 0, dtype=np.float64)
+        for joint, start, stop in slots:
+            values[start:stop] = getattr(joint, attr)
+        return values
 
     @property
     def joint_min_angles(self):
@@ -5577,10 +5595,9 @@ class RobotModel(CascadedLink):
                                     link_world_com, total_mass, selected_axes):
         """Write the CoG Jacobian column(s) for a single joint.
 
-        Handles RotationalJoint, LinearJoint, FixedJoint, PlanarJoint
-        (3 DoF) and FloatingJoint (6 DoF). For multi-DoF base joints
-        the columns are filled in the same XYZ-Euler convention used by
-        :meth:`FloatingJoint.joint_angle`.
+        Handles RotationalJoint, LinearJoint, FixedJoint and every
+        :class:`~skrobot.model.joint.MultiDoFJoint` (planar, floating,
+        omni-wheel), whose columns come from its ``motion_axes()``.
         """
         if isinstance(joint, FixedJoint):
             return
@@ -5627,51 +5644,18 @@ class RobotModel(CascadedLink):
             jacobian[:, col] = col_data[selected_axes]
             return
 
-        if isinstance(joint, PlanarJoint) or isinstance(joint, FloatingJoint):
-            # Multi-DoF base joint. Layout:
-            #   PlanarJoint  : (u_lin, v_lin, normal_rot)
-            #   FloatingJoint: (x_lin, y_lin, z_lin, rx_rot, ry_rot, rz_rot)
-            # The rotational DoFs apply body-fixed XYZ Euler around
-            # joint_origin, so the effective axis for ry/rz must reflect
-            # the intermediate rotations -- exactly the same logic
-            # FloatingJoint.calc_jacobian uses for its own EE Jacobian.
+        if isinstance(joint, MultiDoFJoint):
+            # Planar, floating, omni-wheel: each entry translates along
+            # or turns about an axis in the joint frame, the same axes
+            # the joint's own end-effector Jacobian uses.
             r_total = m_com_sum - m_aff * joint_origin
-            mass_ratio = m_aff / total_mass
-            x_axis = joint_world_rot.dot(np.array([1.0, 0.0, 0.0]))
-            y_axis = joint_world_rot.dot(np.array([0.0, 1.0, 0.0]))
-            z_axis = joint_world_rot.dot(np.array([0.0, 0.0, 1.0]))
-            if isinstance(joint, PlanarJoint):
-                # u linear, v linear, rotation about the plane normal
-                # (x, y, yaw for the default +z normal)
-                u_axis, v_axis, n_axis = joint.axis
-                lin_axes = [joint_world_rot.dot(np.asarray(u_axis, float)),
-                            joint_world_rot.dot(np.asarray(v_axis, float))]
-                rot_axes = [joint_world_rot.dot(np.asarray(n_axis, float))]
-            else:
-                # x lin, y lin, z lin, rx rot, ry rot, rz rot
-                lin_axes = [x_axis, y_axis, z_axis]
-                # Body-fixed XYZ Euler intermediate axes.
-                ja = joint._joint_angle
-                rx = float(ja[3]) if hasattr(ja, '__len__') else 0.0
-                ry = float(ja[4]) if hasattr(ja, '__len__') else 0.0
-                c_rx, s_rx = np.cos(rx), np.sin(rx)
-                c_ry, s_ry = np.cos(ry), np.sin(ry)
-                ry_axis_local = np.array([0.0, c_rx, s_rx])
-                rz_axis_local = np.array([
-                    s_ry, -s_rx * c_ry, c_rx * c_ry,
-                ])
-                ry_axis_world = joint_world_rot.dot(ry_axis_local)
-                rz_axis_world = joint_world_rot.dot(rz_axis_local)
-                rot_axes = [x_axis, ry_axis_world, rz_axis_world]
-            # Linear DoFs: column = mass_ratio * lin_axis
-            for i, axis_w in enumerate(lin_axes):
-                col_data = mass_ratio * axis_w
-                jacobian[:, col + i] = col_data[selected_axes]
-            # Rotational DoFs: column = (axis × r_total) / total_mass
-            base_rot_col = col + len(lin_axes)
-            for i, axis_w in enumerate(rot_axes):
-                col_data = np.cross(axis_w, r_total) / total_mass
-                jacobian[:, base_rot_col + i] = col_data[selected_axes]
+            for k, (kind, axis) in enumerate(joint.motion_axes()):
+                axis_w = joint_world_rot.dot(axis)
+                if kind == 'linear':
+                    col_data = (m_aff / total_mass) * axis_w
+                else:
+                    col_data = np.cross(axis_w, r_total) / total_mass
+                jacobian[:, col + k] = col_data[selected_axes]
             return
 
         # Unknown joint type: leave columns at zero.

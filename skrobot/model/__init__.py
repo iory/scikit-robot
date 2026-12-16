@@ -18,6 +18,7 @@ from skrobot.model.joint import FixedJoint
 from skrobot.model.joint import FloatingJoint
 from skrobot.model.joint import Joint
 from skrobot.model.joint import LinearJoint
+from skrobot.model.joint import MultiDoFJoint
 from skrobot.model.joint import OmniWheelJoint
 from skrobot.model.joint import PlanarJoint
 from skrobot.model.joint import RotationalJoint
