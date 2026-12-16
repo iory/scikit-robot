@@ -30,12 +30,12 @@ from skrobot.coordinates import Coordinates
 from skrobot.coordinates.math import matrix2quaternion
 from skrobot.coordinates.math import quaternion2matrix
 from skrobot.interfaces import _mujoco_scene
-from skrobot.utils.mjcf_converter import mjcf_joint_names
 from skrobot.interpolation import hermite_trajectory
 from skrobot.model.joint import FloatingJoint
 from skrobot.model.joint import LinearJoint
 from skrobot.model.joint import PlanarJoint
 from skrobot.model.joint import RotationalJoint
+from skrobot.utils.mjcf_converter import mjcf_joint_names
 
 
 logger = logging.getLogger(__name__)
