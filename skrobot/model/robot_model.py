@@ -5584,8 +5584,8 @@ class RobotModel(CascadedLink):
             return
 
         if isinstance(joint, PlanarJoint) or isinstance(joint, FloatingJoint):
-            # Multi-DoF virtual base joint. Layout:
-            #   PlanarJoint  : (x_lin, y_lin, yaw_rot)
+            # Multi-DoF base joint. Layout:
+            #   PlanarJoint  : (u_lin, v_lin, normal_rot)
             #   FloatingJoint: (x_lin, y_lin, z_lin, rx_rot, ry_rot, rz_rot)
             # The rotational DoFs apply body-fixed XYZ Euler around
             # joint_origin, so the effective axis for ry/rz must reflect
@@ -5597,9 +5597,12 @@ class RobotModel(CascadedLink):
             y_axis = joint_world_rot.dot(np.array([0.0, 1.0, 0.0]))
             z_axis = joint_world_rot.dot(np.array([0.0, 0.0, 1.0]))
             if isinstance(joint, PlanarJoint):
-                # x linear, y linear, yaw rotational
-                lin_axes = [x_axis, y_axis]
-                rot_axes = [z_axis]
+                # u linear, v linear, rotation about the plane normal
+                # (x, y, yaw for the default +z normal)
+                u_axis, v_axis, n_axis = joint.axis
+                lin_axes = [joint_world_rot.dot(np.asarray(u_axis, float)),
+                            joint_world_rot.dot(np.asarray(v_axis, float))]
+                rot_axes = [joint_world_rot.dot(np.asarray(n_axis, float))]
             else:
                 # x lin, y lin, z lin, rx rot, ry rot, rz rot
                 lin_axes = [x_axis, y_axis, z_axis]

@@ -1068,12 +1068,78 @@ class OmniWheelJoint(Joint):
         return jacobian
 
 
-class PlanarJoint(Joint):
-    """3-DoF virtual joint for a floating base constrained to a plane.
+def _plane_basis(normal):
+    """In-plane axes ``(u, v)`` and unit normal ``n`` of a planar joint.
 
-    Joint angle vector layout: [x, y, yaw]. Intended as a virtual joint
-    inserted between the world and a robot's root_link so that fullbody
-    inverse kinematics can solve for base pose on flat ground.
+    ``(u, v, n)`` are the columns of the shortest rotation that takes the
+    z axis onto ``normal``, so they form a right-handed frame and a normal
+    along +z gives ``u = x``, ``v = y``. A normal along -z, for which that
+    rotation is not unique, takes the half turn about x: ``u = x``,
+    ``v = -y``.
+
+    Parameters
+    ----------
+    normal : array-like
+        Plane normal, need not be unit length.
+
+    Returns
+    -------
+    basis : numpy.ndarray
+        3x3 rotation whose columns are ``u``, ``v`` and ``n``.
+
+    Raises
+    ------
+    ValueError
+        If ``normal`` is not a non-zero 3-vector.
+    """
+    n = np.asarray(normal, dtype=np.float64).flatten()
+    if n.shape != (3,) or not np.all(np.isfinite(n)) \
+            or np.linalg.norm(n) == 0.0:
+        raise ValueError(
+            'a planar joint needs a non-zero 3-vector normal, got {!r}'
+            .format(normal))
+    n = n / np.linalg.norm(n)
+    c = n[2]
+    # k = z x n, |k| = sin of the angle between z and n
+    k = np.array([-n[1], n[0], 0.0])
+    s2 = float(np.dot(k, k))
+    if s2 < 1e-24:
+        if c > 0:
+            return np.eye(3)
+        return np.diag([1.0, -1.0, -1.0])
+    kx = np.array([[0.0, -k[2], k[1]],
+                   [k[2], 0.0, -k[0]],
+                   [-k[1], k[0], 0.0]])
+    return np.eye(3) + kx + np.dot(kx, kx) * ((1.0 - c) / s2)
+
+
+class PlanarJoint(Joint):
+    """3-DoF joint moving its child in a plane.
+
+    The child translates in the plane perpendicular to ``normal`` and
+    turns about ``normal``, all in the joint frame (``default_coords``),
+    as a URDF ``planar`` joint, whose ``<axis>`` is that normal.
+
+    Joint angle vector layout: ``[u, v, theta]``, a translation along
+    the in-plane axes ``u`` and ``v`` followed by a rotation of
+    ``theta`` about the normal. ``u`` and ``v`` are the images of the
+    x and y axes under the shortest rotation taking z onto the normal
+    (for a normal along -z, the half turn about x: ``u = x``,
+    ``v = -y``). With the default normal, +z, that is ``[x, y, yaw]``
+    in the joint frame, the layout the fullbody inverse kinematics
+    virtual base (``use_base='planar'``) relies on.
+
+    Parameters
+    ----------
+    normal : array-like or str, optional
+        Plane normal in the joint frame, as accepted by
+        :func:`~skrobot.coordinates.convert_to_axis_vector`
+        (``'z'``, ``[0, 1, 0]``, ...). Defaults to +z.
+
+    Attributes
+    ----------
+    axis : tuple
+        The three motion axes ``(u, v, normal)`` as 3-tuples.
     """
 
     def __init__(self,
@@ -1081,14 +1147,28 @@ class PlanarJoint(Joint):
                  max_joint_torque=(np.inf, np.inf, np.inf),
                  min_angle=None,
                  max_angle=None,
+                 normal=None,
                  *args, **kwargs):
         if min_angle is None:
             min_angle = np.array([-np.inf] * 3)
         if max_angle is None:
             max_angle = np.array([np.inf] * 3)
-        self.axis = ((1, 0, 0),
-                     (0, 1, 0),
-                     (0, 0, 1))
+        if normal is None:
+            normal = (0, 0, 1)
+        elif isinstance(normal, str):
+            normal = convert_to_axis_vector(normal)
+        basis = _plane_basis(normal)
+        if np.array_equal(basis, np.eye(3)):
+            # +z: x and y translations and a turn about z, set by the
+            # code path the virtual base has always used.
+            self._plane_basis = None
+            self.axis = ((1, 0, 0),
+                         (0, 1, 0),
+                         (0, 0, 1))
+        else:
+            self._plane_basis = basis
+            self.axis = tuple(tuple(float(x) for x in basis[:, i])
+                              for i in range(3))
         self._joint_angle = np.zeros(3, dtype=np.float64)
         super(PlanarJoint, self).__init__(
             max_joint_velocity=max_joint_velocity,
@@ -1104,6 +1184,19 @@ class PlanarJoint(Joint):
     def type(self):
         return 'planar'
 
+    @property
+    def normal(self):
+        """numpy.ndarray: Unit plane normal in the joint frame."""
+        return np.array(self.axis[2], dtype=np.float64)
+
+    @property
+    def world_axis(self):
+        """numpy.ndarray: Plane normal in the world frame."""
+        if self.parent_link is not None:
+            return self.parent_link.copy_worldcoords().transform(
+                self.default_coords).rotate_vector(self.normal)
+        return self.default_coords.rotate_vector(self.normal)
+
     def joint_angle(self, v=None, relative=None, enable_hook=True):
         if v is not None:
             v = np.array(v, dtype=np.float64)
@@ -1116,9 +1209,16 @@ class PlanarJoint(Joint):
             self.child_link.rotation = self.default_coords.rotation.copy()
             self.child_link.translation = \
                 self.default_coords.translation.copy()
-            self.child_link.translate(
-                (self._joint_angle[0], self._joint_angle[1], 0))
-            self.child_link.rotate(self._joint_angle[2], 'z')
+            basis = self._plane_basis
+            if basis is None:
+                self.child_link.translate(
+                    (self._joint_angle[0], self._joint_angle[1], 0))
+                self.child_link.rotate(self._joint_angle[2], 'z')
+            else:
+                self.child_link.translate(
+                    basis[:, 0] * self._joint_angle[0]
+                    + basis[:, 1] * self._joint_angle[1])
+                self.child_link.rotate(self._joint_angle[2], basis[:, 2])
             if enable_hook:
                 for hook in self._hooks:
                     hook()
@@ -1135,18 +1235,19 @@ class PlanarJoint(Joint):
                       world_default_coords,
                       move_target, transform_coords,
                       rotation_axis, translation_axis):
+        u_axis, v_axis, n_axis = self.axis
         calc_jacobian_linear(jacobian, row, column + 0,
-                             joint, [1, 0, 0], child_link,
+                             joint, u_axis, child_link,
                              world_default_coords,
                              move_target, transform_coords,
                              rotation_axis, translation_axis)
         calc_jacobian_linear(jacobian, row, column + 1,
-                             joint, [0, 1, 0], child_link,
+                             joint, v_axis, child_link,
                              world_default_coords,
                              move_target, transform_coords,
                              rotation_axis, translation_axis)
         calc_jacobian_rotational(jacobian, row, column + 2,
-                                 joint, [0, 0, 1], child_link,
+                                 joint, n_axis, child_link,
                                  world_default_coords,
                                  move_target, transform_coords,
                                  rotation_axis, translation_axis)
@@ -1154,14 +1255,16 @@ class PlanarJoint(Joint):
 
 
 class FloatingJoint(Joint):
-    """6-DoF virtual joint for an unconstrained floating base.
+    """6-DoF joint for an unconstrained floating base.
 
-    Joint angle vector layout: [x, y, z, rx, ry, rz]. The rotational
-    part is applied as successive rotations about the child link's
-    local x, y, z axes (body-fixed XYZ Euler). Intended as a virtual
-    joint inserted between the world and a robot's root_link so that
-    fullbody inverse kinematics can solve for base pose on uneven
-    terrain (e.g. slopes).
+    Joint angle vector layout: [x, y, z, rx, ry, rz]. The translation
+    is along the joint frame's (``default_coords``) x, y, z axes; the
+    rotational part is then applied as successive rotations about the
+    child link's local x, y, z axes (body-fixed XYZ Euler). It is what
+    a URDF ``floating`` joint loads as (its ``<axis>`` is ignored), and
+    the virtual joint inserted between the world and a robot's
+    root_link so that fullbody inverse kinematics can solve for base
+    pose on uneven terrain (e.g. slopes).
     """
 
     def __init__(self,
@@ -1194,6 +1297,11 @@ class FloatingJoint(Joint):
     @property
     def type(self):
         return 'floating'
+
+    @property
+    def world_axis(self):
+        """None: a floating joint has no single axis."""
+        return None
 
     def joint_angle(self, v=None, relative=None, enable_hook=True):
         if v is not None:
