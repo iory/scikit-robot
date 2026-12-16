@@ -214,3 +214,22 @@ def test_batch_ik_names_an_omni_wheel_joint_in_the_chain():
         robot.batch_inverse_kinematics(
             [tip.copy_worldcoords()], move_target=tip,
             link_list=[root_link, end_link], rotation_mask=False, stop=5)
+
+
+def test_multi_dof_joint_keeps_a_child_placed_in_world_coordinates():
+    """A child placed (in world terms) under a moved parent before the
+    joint is made does not jump on the first joint_angle call, as with
+    a single-DoF joint."""
+    from skrobot.coordinates import Coordinates
+    for cls in (PlanarJoint, FloatingJoint, OmniWheelJoint):
+        parent, child = Link(), Link()
+        parent.newcoords(Coordinates(pos=[0.1, 0.2, 0.3]).rotate(0.7, 'x'))
+        child.newcoords(parent.copy_worldcoords().translate((0.4, -0.1, 0.2)))
+        parent.assoc(child)
+        before = child.copy_worldcoords()
+        joint = cls(parent_link=parent, child_link=child)
+        joint.joint_angle(np.zeros(joint.joint_dof))
+        testing.assert_allclose(child.worldpos(), before.worldpos(),
+                                atol=1e-12, err_msg=cls.__name__)
+        testing.assert_allclose(child.worldrot(), before.worldrot(),
+                                atol=1e-12, err_msg=cls.__name__)
