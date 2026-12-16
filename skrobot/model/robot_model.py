@@ -84,6 +84,22 @@ def _is_resolved_mask_list(val):
     return isinstance(first, np.ndarray) and first.shape == (3,)
 
 
+def _angle_vector_width(joint):
+    """Entries ``joint`` takes in an angle vector.
+
+    A multi-DoF joint (planar, floating) takes one per degree of freedom;
+    every other joint one, as it always has (a fixed joint put in a
+    joint_list keeps its slot).
+    """
+    dof = joint.joint_dof
+    return dof if dof > 1 else 1
+
+
+def _angle_vector_length(joint_list):
+    """Length of the angle vector of ``joint_list``."""
+    return sum(_angle_vector_width(j) for j in joint_list)
+
+
 class CascadedLink(CascadedCoords):
 
     def __init__(self,
@@ -487,24 +503,27 @@ class CascadedLink(CascadedCoords):
         ...     angles = robot.angle_vector(return_av=result_array)
         """
         if return_av is None:
-            return_av = np.zeros(len(self.joint_list), dtype=np.float32)
+            return_av = np.zeros(_angle_vector_length(self.joint_list),
+                                 dtype=np.float32)
+        if av is not None:
+            av = np.array(av)
 
-        for index, j in enumerate(self.joint_list):
+        index = 0
+        for j in self.joint_list:
+            dof = j.joint_dof
             if av is not None:
-                av = np.array(av)
                 if not (j.joint_min_max_table is None
                         or j.joint_min_max_target is None):
                     av = self.calc_joint_angle_from_min_max_table(index, j, av)
+                elif dof > 1:
+                    j.joint_angle(av[index:index + dof])
                 else:
-                    if j.joint_dof == 1:
-                        j.joint_angle(av[index])
-                    else:
-                        j.joint_angle(av[index:index + j.joint_dof])
-            for k in range(j.joint_dof):
-                if j.joint_dof == 1:
-                    return_av[index] = j.joint_angle()
-                else:
-                    return_av[index] = j.joint_angle[k]()
+                    j.joint_angle(av[index])
+            if dof > 1:
+                return_av[index:index + dof] = j.joint_angle()
+            elif dof == 1:
+                return_av[index] = j.joint_angle()
+            index += _angle_vector_width(j)
         return return_av
 
     def forward_kinematics(self, av=None, return_av=None):
@@ -560,13 +579,15 @@ class CascadedLink(CascadedCoords):
         # currently only 1dof joint is supported
         if j.joint_dof == 1 and \
            j.joint_min_max_target.joint_dof == 1:
-            # find index of joint-min-max-target
+            # find index of joint-min-max-target in the angle vector
             ii = 0
-            jj = self.joint_list[ii]
+            k = 0
+            jj = self.joint_list[k]
 
             while not jj == j.joint_min_max_target:
-                ii += 1
-                jj = self.joint_list[ii]
+                ii += _angle_vector_width(jj)
+                k += 1
+                jj = self.joint_list[k]
             tmp_joint_angle = av[index]
             tmp_target_joint_angle = av[ii]
             tmp_joint_min_angle = j.joint_min_max_table_min_angle(
@@ -3838,13 +3859,27 @@ class RobotModel(CascadedLink):
                     max_angle=j.limit.upper,
                     max_joint_torque=j.limit.effort,
                     max_joint_velocity=velocity)
+            elif j.joint_type == 'planar':
+                # The URDF axis is the plane normal. A URDF <limit> holds
+                # one lower/upper pair, which does not say which of the
+                # two translations and the rotation it bounds, so the
+                # joint is left unlimited.
+                joint = PlanarJoint(
+                    normal=j.axis,
+                    name=j.name,
+                    parent_link=link_maps[j.parent],
+                    child_link=link_maps[j.child])
+            elif j.joint_type == 'floating':
+                # 6-DoF; a URDF floating joint has no axis or limits.
+                joint = FloatingJoint(
+                    name=j.name,
+                    parent_link=link_maps[j.parent],
+                    child_link=link_maps[j.child])
             else:
-                # 'floating' (6-DoF) and 'planar' (2-DoF) have no joint
-                # class here, and neither does a type we do not know.
-                # Attach the child rigidly at the joint origin, the pose
-                # Joint.get_child_pose already gives those two at zero
-                # configuration, so the kinematic tree stays whole
-                # instead of leaving the joint unbuilt.
+                # A type we do not know has no joint class here.
+                # Attach the child rigidly at the joint origin so the
+                # kinematic tree stays whole instead of leaving the
+                # joint unbuilt.
                 logger.warning(
                     "Joint '%s' has type '%s', which is not supported. "
                     'Treating it as a fixed joint, so its degrees of '
@@ -4030,15 +4065,24 @@ class RobotModel(CascadedLink):
     def lleg(self):
         raise NotImplementedError
 
+    def _angle_vector_limits(self, attr):
+        """Per-entry ``attr`` limits, laid out as :meth:`angle_vector`."""
+        values = []
+        for joint in self.joint_list:
+            limit = getattr(joint, attr)
+            if joint.joint_dof > 1:
+                values.extend(np.asarray(limit, dtype=np.float64).flatten())
+            else:
+                values.append(limit)
+        return np.array(values, dtype=np.float64)
+
     @property
     def joint_min_angles(self):
-        return np.array([joint.min_angle for joint in self.joint_list],
-                        dtype=np.float64)
+        return self._angle_vector_limits('min_angle')
 
     @property
     def joint_max_angles(self):
-        return np.array([joint.max_angle for joint in self.joint_list],
-                        dtype=np.float64)
+        return self._angle_vector_limits('max_angle')
 
     def inverse_kinematics(
             self,
@@ -5584,8 +5628,8 @@ class RobotModel(CascadedLink):
             return
 
         if isinstance(joint, PlanarJoint) or isinstance(joint, FloatingJoint):
-            # Multi-DoF virtual base joint. Layout:
-            #   PlanarJoint  : (x_lin, y_lin, yaw_rot)
+            # Multi-DoF base joint. Layout:
+            #   PlanarJoint  : (u_lin, v_lin, normal_rot)
             #   FloatingJoint: (x_lin, y_lin, z_lin, rx_rot, ry_rot, rz_rot)
             # The rotational DoFs apply body-fixed XYZ Euler around
             # joint_origin, so the effective axis for ry/rz must reflect
@@ -5597,9 +5641,12 @@ class RobotModel(CascadedLink):
             y_axis = joint_world_rot.dot(np.array([0.0, 1.0, 0.0]))
             z_axis = joint_world_rot.dot(np.array([0.0, 0.0, 1.0]))
             if isinstance(joint, PlanarJoint):
-                # x linear, y linear, yaw rotational
-                lin_axes = [x_axis, y_axis]
-                rot_axes = [z_axis]
+                # u linear, v linear, rotation about the plane normal
+                # (x, y, yaw for the default +z normal)
+                u_axis, v_axis, n_axis = joint.axis
+                lin_axes = [joint_world_rot.dot(np.asarray(u_axis, float)),
+                            joint_world_rot.dot(np.asarray(v_axis, float))]
+                rot_axes = [joint_world_rot.dot(np.asarray(n_axis, float))]
             else:
                 # x lin, y lin, z lin, rx rot, ry rot, rz rot
                 lin_axes = [x_axis, y_axis, z_axis]

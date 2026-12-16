@@ -136,6 +136,43 @@ class TestSweepLimits(unittest.TestCase):
         with self.assertRaises(ValueError):
             sweep_limits(robot, meshes, sc=sc)
 
+    def test_multi_dof_joints_are_kept_where_they_are(self):
+        # The hinged bar of _URDF, carried on a planar and a floating joint.
+        # Those have no single lower/upper, so they are not swept: they stay
+        # at their coordinates and the bar's limit is the one it has on a
+        # fixed pedestal.
+        from skrobot.models.urdf import RobotModelFromURDF
+        urdf = _URDF.replace(
+            '<robot name="hinged_bar">',
+            '<robot name="carried_bar">\n'
+            '  <link name="world"/>\n  <link name="carriage"/>\n'
+            '  <joint name="slide" type="planar">\n'
+            '    <parent link="world"/><child link="carriage"/>\n'
+            '    <axis xyz="0 0 1"/>\n  </joint>\n'
+            '  <joint name="free" type="floating">\n'
+            '    <parent link="carriage"/><child link="base_link"/>\n'
+            '  </joint>')
+        robot = RobotModelFromURDF(urdf=urdf)
+        slide = np.array([0.3, -0.2, 0.5])
+        free = np.array([0.1, 0.2, 0.3, 0.2, -0.1, 0.4])
+        robot.slide.joint_angle(slide)
+        robot.free.joint_angle(free)
+        robot.pitch.joint_angle(-0.3)
+        bar_pose = robot.bar.worldcoords().T()
+        result = sweep_limits(robot, link_meshes(robot),
+                              step_deg=2.0, margin_deg=1.0)
+        self.assertEqual(['pitch'], sorted(result))
+        expected = math.atan((0.1 - 0.06 - 0.01) / 0.25)
+        self.assertGreater(result['pitch']['upper'], math.radians(2.0))
+        self.assertLess(result['pitch']['upper'],
+                        expected + math.radians(0.5))
+        self.assertEqual(result['pitch']['hit_upper'], ('bar', 'pillar'))
+        np.testing.assert_array_equal(robot.slide.joint_angle(), slide)
+        np.testing.assert_array_equal(robot.free.joint_angle(), free)
+        self.assertAlmostEqual(float(robot.pitch.joint_angle()), -0.3)
+        np.testing.assert_allclose(robot.bar.worldcoords().T(), bar_pose,
+                                   atol=1e-12)
+
 
 _MIMIC_URDF = """<?xml version="1.0"?>
 <robot name="mimic_pair">

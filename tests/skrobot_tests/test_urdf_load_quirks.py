@@ -31,10 +31,10 @@ REVOLUTE = """
   </joint>"""
 
 
-class TestUnsupportedJointType(unittest.TestCase):
+class TestMultiDofJointType(unittest.TestCase):
     """A floating base must not take the whole model down with it.
 
-    ``floating`` and ``planar`` have no counterpart among the joint
+    ``floating`` and ``planar`` once had no counterpart among the joint
     classes, so the load left the joint object unbuilt and then raised
     ``UnboundLocalError`` on it. Quadrupeds and drones ship a floating
     base routinely.
@@ -53,23 +53,17 @@ class TestUnsupportedJointType(unittest.TestCase):
         self.assertEqual(['base', 'body', 'tip'],
                          sorted(link.name for link in robot.link_list))
 
-    def test_unsupported_joint_is_not_actuated(self):
-        # It carries no angle we can set, so it has no place among the
-        # joints the model drives.
-        robot = self.load('floating')
-        self.assertEqual(['elbow'], [j.name for j in robot.joint_list])
+    def test_multi_dof_joint_is_actuated(self):
+        for joint_type, dof in (('floating', 6), ('planar', 3)):
+            robot = self.load(joint_type)
+            self.assertEqual(['root_joint', 'elbow'],
+                             [j.name for j in robot.joint_list])
+            self.assertEqual(dof + 1, len(robot.angle_vector()))
 
-    def test_unsupported_joint_keeps_the_tree_whole(self):
-        # Dropping the joint instead would orphan every link below it.
+    def test_multi_dof_joint_keeps_the_tree_whole(self):
         robot = self.load('planar')
         self.assertIs(robot.base, robot.body.parent_link)
         self.assertIs(robot.body, robot.tip.parent_link)
-
-    def test_unsupported_joint_is_reported(self):
-        with self.assertLogs('skrobot.model.robot_model', level='WARNING') \
-                as captured:
-            self.load('floating')
-        self.assertIn('floating', '\n'.join(captured.output))
 
 
 class TestNameSharedByLinkAndJoint(unittest.TestCase):

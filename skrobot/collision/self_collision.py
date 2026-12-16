@@ -405,8 +405,12 @@ def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
     joints = rjoints + pjoints
 
     # snapshot to restore at the end; widen limits so the sweep is not clamped
-    # keyed by the joint object: names may be missing or duplicated
-    snapshot = {j: float(j.joint_angle()) for j in robot.joint_list}
+    # keyed by the joint object: names may be missing or duplicated.  A
+    # planar / floating joint is not swept (no single lower/upper) and stays
+    # where it is; its value is a vector, copied since the joint updates it.
+    snapshot = {j: (np.array(j.joint_angle(), dtype=np.float64)
+                    if j.joint_dof > 1 else float(j.joint_angle()))
+                for j in robot.joint_list}
     saved_lims = {}
     for j in rjoints + pjoints:
         saved_lims[j] = (j.min_angle, j.max_angle)
