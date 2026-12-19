@@ -42,6 +42,14 @@ _MASSLESS_INERTIA_FLOOR = 1e-6
 # Prims urdf_to_usd adds itself: the planar mobile base's dummy links under
 # /robot and the base joints under /robot/joints.
 _PLANAR_BASE_LINKS = ("base_anchor", "base_planar_x", "base_planar_y")
+# Floor of the armature [kg m^2] of a revolute joint that others follow: a pinion's
+# own inertia is so small next to the fingers it moves that the coupling and the
+# contacts become ill-conditioned.
+_MIMIC_REFERENCE_ARMATURE = 1e-3
+# Grip force per finger [N] above which a converted gripper is worth a warning:
+# at 60 steps per second, fingers of some tens of grams start to sink into a light
+# object at around 70 N.
+_GRIP_FORCE_WARNING = 50.0
 _BASE_JOINTS = ("base_anchor_fixed", "base_fixed", "base_x_joint",
                 "base_y_joint", "base_yaw_joint")
 
@@ -106,6 +114,76 @@ def _fk_at(urdf, cfg):
             recurse(j.child)
     recurse(urdf.base_link.name)
     return world
+
+
+def _mimic_couplings(urdf):
+    """Mimic joints that can be coupled (name -> (reference, multiplier, offset)),
+    in URDF units (rad, m).
+
+    A reference that is itself a mimic joint is followed to the joint that is
+    actually driven. A mimic joint whose reference is missing, cannot move or
+    leads back to itself is left out, with a warning: it stays an independent,
+    driven joint."""
+    movable = ("revolute", "continuous", "prismatic")
+    joints = {j.name: j for j in urdf.joints}
+    couplings = {}
+    for joint in urdf.joints:
+        if joint.mimic is None or joint.joint_type not in movable:
+            continue
+        multiplier, offset = 1.0, 0.0
+        reference = joint
+        seen = set()
+        problem = None
+        while reference.mimic is not None:
+            seen.add(reference.name)
+            mimic = reference.mimic
+            offset += multiplier * float(mimic.offset)
+            multiplier *= float(mimic.multiplier)
+            if mimic.joint in seen:
+                problem = 'follows itself through "{}"'.format(mimic.joint)
+            elif mimic.joint not in joints:
+                problem = 'follows "{}", which is not in the URDF'.format(mimic.joint)
+            elif joints[mimic.joint].joint_type not in movable:
+                problem = 'follows "{}", a {} joint'.format(
+                    mimic.joint, joints[mimic.joint].joint_type)
+            if problem is not None:
+                break
+            reference = joints[mimic.joint]
+        if problem is not None:
+            warnings.warn(
+                'mimic joint "{}" {}; exported as an independent joint held by '
+                'its own drive.'.format(joint.name, problem),
+                RuntimeWarning, stacklevel=3)
+            continue
+        couplings[joint.name] = (reference.name, multiplier, offset)
+    return couplings
+
+
+def _positive_limit(joint, attribute):
+    """``effort`` or ``velocity`` of the joint's URDF <limit>, or None when it is
+    absent or 0 (many URDFs write 0 for "not specified")."""
+    value = getattr(getattr(joint, "limit", None), attribute, None)
+    return float(value) if value is not None and value > 0.0 else None
+
+
+def _strong_grips(urdf, couplings):
+    """Linear fingers driven through mimic joints with more than
+    ``_GRIP_FORCE_WARNING`` (reference joint name -> force per finger [N]).
+
+    The effort of the driven joint is shared equally by every finger it moves,
+    itself included when it is a linear joint."""
+    joints = {j.name: j for j in urdf.joints}
+    travel = {}
+    for name, (reference, multiplier, _) in couplings.items():
+        if joints[name].joint_type == "prismatic":
+            own = 1.0 if joints[reference].joint_type == "prismatic" else 0.0
+            travel[reference] = travel.get(reference, own) + abs(multiplier)
+    forces = {}
+    for reference, ratio in travel.items():
+        effort = _positive_limit(joints[reference], "effort")
+        if effort is not None and effort > _GRIP_FORCE_WARNING * ratio > 0.0:
+            forces[reference] = effort / ratio
+    return forces
 
 
 def _worstcase_gravity_torque(urdf, cfg, gravity):
@@ -436,7 +514,9 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
                 base_limit=None,
                 auto_gain=True, gain_max_scale=25.0, gain_ref_percentile=35.0,
                 recompute_inertia=True, armature=0.0, inertia_floor=0.0,
-                decompose_links=None, coacd_params=None):
+                decompose_links=None, coacd_params=None,
+                effort_limits=True, velocity_limits=True, mimic=True,
+                mimic_natural_frequency=0.0):
     """Convert a URDF to a USD physics articulation written to ``out_path``
     (.usd/.usda). Returns the USD stage.
 
@@ -481,6 +561,23 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
         (``threshold``, ``max_convex_hull``, ``quality``, ...) for the
         decomposed links. Defaults to a tight fit suitable for gripper cups;
         pass ``{'quality': 'balanced'}`` for a coarser, faster result.
+    effort_limits : bool
+        Cap each joint drive's force at the URDF ``<limit effort>`` (default). A
+        joint whose effort is missing or 0 stays uncapped. Warns when the effort
+        cannot hold the links the joint carries.
+    velocity_limits : bool
+        Cap each joint's speed at the URDF ``<limit velocity>`` (default). A joint
+        whose velocity is missing or 0 stays uncapped.
+    mimic : bool
+        Couple each URDF ``<mimic>`` joint to the joint it follows, with PhysX's
+        mimic joint (default): it gets no drive, and its home position follows
+        from the reference joint's. If False, mimic joints are independent joints
+        held by their own drives.
+    mimic_natural_frequency : float
+        Stiffness of the mimic coupling, as the ``naturalFrequency`` of PhysX's
+        mimic joint. 0 (default) is a rigid coupling, which is what the URDF
+        describes. A positive value is a critically damped spring that yields
+        to contacts, at the price of the joints drifting off their ratio.
     """
     from pxr import Gf
     from pxr import Sdf
@@ -500,6 +597,20 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
 
     if isinstance(urdf, str):
         urdf = URDF.load(urdf)
+
+    if mimic_natural_frequency < 0.0:
+        raise ValueError('mimic_natural_frequency must be 0 or positive, got {}'
+                         .format(mimic_natural_frequency))
+    couplings = _mimic_couplings(urdf) if mimic else {}
+    for name, (reference, multiplier, offset) in couplings.items():
+        follows = multiplier * float(home_positions.get(reference, 0.0)) + offset
+        if abs(home_positions.get(name, follows) - follows) > 1e-6:
+            warnings.warn(
+                'home position {} of mimic joint "{}" is ignored: it follows "{}", '
+                'which puts it at {}.'.format(
+                    home_positions[name], name, reference, follows),
+                RuntimeWarning, stacklevel=2)
+        home_positions[name] = follows
 
     # Links are posed at the home configuration, so the file opens (and renders
     # without simulating) in the pose its drives hold, not at all-zero joints.
@@ -674,8 +785,30 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
     # keeps the baseline), so every driven joint holds with about the same small
     # error; damping scales with it to keep the baseline damping ratio.
     joint_gain = {}
+    tau = _worstcase_gravity_torque(urdf, home_positions, gravity)
+    if effort_limits:
+        weak = ['{} ({:.3g} < {:.3g})'.format(joint.name, effort, tau[joint.name])
+                for joint in urdf.joints
+                for effort in [_positive_limit(joint, "effort")]
+                if effort is not None and joint.name not in couplings
+                and effort < tau.get(joint.name, 0.0)]
+        if weak:
+            warnings.warn(
+                'The URDF effort limit of these joints is below the worst-case '
+                'gravity load of the links they carry, so they can sag or fall '
+                '[N m or N]: {}. Correct <limit effort> in the URDF, or pass '
+                'effort_limits=False (--no-effort-limits).'.format(', '.join(weak)),
+                RuntimeWarning, stacklevel=2)
+        strong = _strong_grips(urdf, couplings)
+        if strong:
+            warnings.warn(
+                'The effort limits of these joints let each finger they move press '
+                'with a large force: {}. If the fingers sink into what they grasp, '
+                'use a smaller physics time step or lower the drive\'s maxForce.'
+                .format(', '.join('{} ({:.0f} N)'.format(name, force)
+                                  for name, force in strong.items())),
+                RuntimeWarning, stacklevel=2)
     if auto_gain:
-        tau = _worstcase_gravity_torque(urdf, home_positions, gravity)
         loaded = sorted(v for v in tau.values() if v > 1e-9)
         tau_ref = float(np.percentile(loaded, gain_ref_percentile)) if loaded else 1.0
         tau_ref = max(tau_ref, 1e-9)
@@ -683,12 +816,28 @@ def urdf_to_usd(urdf, out_path, floating_base=False, drive_stiffness=1000.0,
             scale = min(float(gain_max_scale), max(1.0, t / tau_ref))
             joint_gain[name] = (drive_stiffness * scale, drive_damping * scale)
 
+    joints = {joint.name: joint for joint in urdf.joints}
+    references = {reference for reference, _, _ in couplings.values()}
     for joint in urdf.joints:
         stiff, damp = joint_gain.get(joint.name, (drive_stiffness, drive_damping))
+        joint_armature = armature or 0.0
+        if joint.name in references and joint.joint_type != "prismatic":
+            joint_armature = max(joint_armature, _MIMIC_REFERENCE_ARMATURE)
+        coupling = None
+        if joint.name in couplings:
+            reference, multiplier, offset = couplings[joint.name]
+            coupling = (Sdf.Path("/robot/joints/" + joint_prim[reference]),
+                        joints[reference].joint_type != "prismatic",
+                        multiplier, offset, float(mimic_natural_frequency))
         _emit_joint(stage, UsdPhysics, Gf, Sdf, joint, joint_prim[joint.name],
                     link_path, stiff, damp,
                     float(home_positions.get(joint.name, 0.0)),
-                    armature=armature)
+                    armature=joint_armature,
+                    max_force=_positive_limit(joint, "effort")
+                    if effort_limits else None,
+                    max_velocity=_positive_limit(joint, "velocity")
+                    if velocity_limits else None,
+                    coupling=coupling)
 
     stage.GetRootLayer().Save()
     return stage
@@ -1112,7 +1261,11 @@ def _preview_surface(stage, diffuse_rgb, pbr, texture=None):
 
 
 def _emit_joint(stage, UsdPhysics, Gf, Sdf, joint, prim_name, link_path,
-                stiffness, damping, home=0.0, armature=0.0):
+                stiffness, damping, home=0.0, armature=0.0, max_force=None,
+                max_velocity=None, coupling=None):
+    """Emit one URDF joint. ``max_force`` [N m, N] and ``max_velocity`` [rad/s,
+    m/s] cap it when given. ``coupling`` = (reference joint path, whether that
+    joint is angular, multiplier, offset, natural frequency) makes it a mimic joint, without a drive."""
     if joint.parent not in link_path or joint.child not in link_path:
         return
     jtype = joint.joint_type
@@ -1166,18 +1319,20 @@ def _emit_joint(stage, UsdPhysics, Gf, Sdf, joint, prim_name, link_path,
             j.CreateLowerLimitAttr(float(limit.lower))
             j.CreateUpperLimitAttr(float(limit.upper))
 
-    # Position drive holding the home configuration (0). Mimic joints get a
-    # drive too: proper mimic->USD coupling is not implemented yet, so without a
-    # drive they flop to their limits under gravity (grippers hanging open).
-    # Holding them at 0 keeps the robot in a clean pose until mimic coupling
-    # lands. (targetPosition/limits are in DEGREES for angular drives.)
-    drive = UsdPhysics.DriveAPI.Apply(
-        j.GetPrim(), "angular" if angular else "linear")
-    drive.CreateTypeAttr("force")
-    drive.CreateStiffnessAttr(float(stiffness))
-    drive.CreateDampingAttr(float(damping))
+    # targetPosition and the limits are in DEGREES for angular drives.
     target = float(np.degrees(home)) if angular else float(home)
-    drive.CreateTargetPositionAttr(target)
+    if coupling is None:
+        # Position drive holding the home configuration.
+        drive = UsdPhysics.DriveAPI.Apply(
+            j.GetPrim(), "angular" if angular else "linear")
+        drive.CreateTypeAttr("force")
+        drive.CreateStiffnessAttr(float(stiffness))
+        drive.CreateDampingAttr(float(damping))
+        drive.CreateTargetPositionAttr(target)
+        if max_force is not None:
+            drive.CreateMaxForceAttr(float(max_force))
+    else:
+        _emit_mimic(j.GetPrim(), Sdf, angular, *coupling)
     # The joint starts where its drive holds it, matching the link poses the
     # stage is written in. PhysicsJointStateAPI is a PhysX schema absent from
     # pip usd-core, so it is applied by name (as PhysxArticulationAPI above);
@@ -1196,10 +1351,40 @@ def _emit_joint(stage, UsdPhysics, Gf, Sdf, joint, prim_name, link_path,
     # links: without it the articulation solver is ill-conditioned and drives
     # sag under gravity regardless of stiffness (this is what the shipped robots
     # -- e.g. Franka -- set and hand-authored URDFs omit).
-    if armature and armature > 0.0:
+    if armature > 0.0 or max_velocity is not None:
         j.GetPrim().AddAppliedSchema("PhysxJointAPI")
+    if max_velocity is not None:
+        # degrees per second for an angular joint
+        j.GetPrim().CreateAttribute(
+            "physxJoint:maxJointVelocity", Sdf.ValueTypeNames.Float).Set(
+                float(np.degrees(max_velocity)) if angular else float(max_velocity))
+    if armature > 0.0:
         j.GetPrim().CreateAttribute(
             "physxJoint:armature", Sdf.ValueTypeNames.Float).Set(float(armature))
+
+
+def _emit_mimic(prim, Sdf, angular, reference_path, reference_angular,
+                multiplier, offset, natural_frequency):
+    """Couple the joint to the one at ``reference_path`` with PhysxMimicJointAPI.
+
+    PhysX enforces ``q + gearing * q_reference + offset = 0`` with each angular
+    joint in degrees, so a ratio between an angular and a linear joint carries the
+    unit conversion. The schema is absent from pip usd-core, so it is applied by
+    name; its instance is the joint axis, Z for every joint written here."""
+    scale = float(np.degrees(1.0)) if angular else 1.0
+    reference_scale = float(np.degrees(1.0)) if reference_angular else 1.0
+    prim.AddAppliedSchema("PhysxMimicJointAPI:rotZ")
+    prefix = "physxMimicJoint:rotZ:"
+    prim.CreateRelationship(prefix + "referenceJoint").SetTargets([reference_path])
+    prim.CreateAttribute(
+        prefix + "referenceJointAxis", Sdf.ValueTypeNames.Token).Set("rotZ")
+    for name, value in (
+            ("gearing", -multiplier * scale / reference_scale),
+            ("offset", -offset * scale),
+            ("naturalFrequency", natural_frequency),
+            ("dampingRatio", 1.0 if natural_frequency > 0.0 else 0.0)):
+        prim.CreateAttribute(
+            prefix + name, Sdf.ValueTypeNames.Float).Set(float(value))
 
 
 def _emit_planar_joint(stage, UsdPhysics, Gf, Sdf, name, kind, axis, parent, child,
