@@ -4,8 +4,9 @@ Convert a URDF into a USD physics articulation (Isaac Sim / PhysX).
 
 One rigid body per link, visual meshes embedded with their colours (and a
 ``UsdPreviewSurface`` per glTF PBR material), convex collision meshes, and
-revolute/prismatic/fixed joints with position drives. The robot is the stage's
-defaultPrim, so the file can be referenced from another stage as is. Needs
+revolute/prismatic/fixed joints with position drives, capped at the URDF effort
+and velocity limits; mimic joints are coupled to the joint they follow. The robot
+is the stage's defaultPrim, so the file can be referenced from another stage as is. Needs
 ``usd-core`` (``pip install usd-core``); ``--decompose`` also needs ``coacd``.
 """
 
@@ -61,6 +62,17 @@ Examples:
                         help='Home position of a joint (rad or m): the links are written '
                              'in this pose, the joint starts there and its '
                              'drive holds it; repeatable')
+    parser.add_argument('--no-effort-limits', action='store_true',
+                        help='Do not cap the joint drives at the URDF effort limits')
+    parser.add_argument('--no-velocity-limits', action='store_true',
+                        help='Do not cap the joint speeds at the URDF velocity limits')
+    parser.add_argument('--no-mimic', action='store_true',
+                        help='Drive the URDF mimic joints independently instead of '
+                             'coupling them to the joint they follow')
+    parser.add_argument('--mimic-natural-frequency', type=float, default=0.0,
+                        help='Stiffness of the mimic coupling (PhysX naturalFrequency): '
+                             '0 is rigid, a positive value a spring that yields to '
+                             'contacts (default: 0)')
     decompose = parser.add_mutually_exclusive_group()
     decompose.add_argument('--decompose', action='store_true',
                            help='CoACD-decompose every concave link\'s collision '
@@ -110,6 +122,10 @@ Examples:
         home_positions=home or None,
         decompose_links=decompose_links,
         coacd_params=coacd_params,
+        effort_limits=not args.no_effort_limits,
+        velocity_limits=not args.no_velocity_limits,
+        mimic=not args.no_mimic,
+        mimic_natural_frequency=args.mimic_natural_frequency,
     )
     print('wrote USD: {} (defaultPrim {})'.format(
         out_path, stage.GetDefaultPrim().GetPath()))
