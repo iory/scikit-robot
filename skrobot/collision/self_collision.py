@@ -361,15 +361,47 @@ def moving_links(joint, links, probe):
     moved : set of str
         Names of the links whose world transform changed.
     """
+    return set().union(*_moving_pieces(joint, links, probe))
+
+
+def _moving_pieces(joint, links, probe):
+    """The links that move with ``joint``, grouped by how they move.
+
+    Links of one group move as one rigid piece: probing the joint displaces
+    them by the same world transform, so they keep their places relative to
+    each other.  A joint without mimic followers moves one piece; a follower
+    outside the joint's subtree, or below it, moves a piece of its own, which
+    can run into the first one.
+
+    Parameters
+    ----------
+    joint, links, probe
+        As for :func:`moving_links`.
+
+    Returns
+    -------
+    pieces : list of set of str
+        Names of the moving links, one set per piece.
+    """
     home = {name: link.worldcoords().T() for name, link in links.items()}
     previous = float(joint.joint_angle())
     joint.joint_angle(probe)
     try:
-        return {name for name, link in links.items()
-                if not np.allclose(link.worldcoords().T(), home[name],
-                                   atol=1e-7)}
+        moved = {name: link.worldcoords().T() for name, link in links.items()}
     finally:
         joint.joint_angle(previous)
+    pieces = []
+    for name in links:
+        if np.allclose(moved[name], home[name], atol=1e-7):
+            continue
+        shift = moved[name].dot(np.linalg.inv(home[name]))
+        for known, piece in pieces:
+            if np.allclose(known, shift, atol=1e-7):
+                piece.add(name)
+                break
+        else:
+            pieces.append((shift, {name}))
+    return [piece for _, piece in pieces]
 
 
 def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
@@ -463,8 +495,9 @@ def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
     raw_objs, raw_g2n, raw_set_T = _world(sc)
     hull_objs, hull_g2n, hull_set_T = _world(sc_hull)
 
-    def _moving_set(J, probe):
-        return moving_links(J, sc._link, probe)
+    # only links with a mesh have a collision object; a link without one (a
+    # tool frame, a sensor frame) cannot collide and is left out
+    meshed = {n: sc._link[n] for n in sc.names}
 
     out = {}
     try:
@@ -488,9 +521,10 @@ def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
                 u_tol = np.radians(refine_tol_deg)
                 u_probe = np.radians(7.0)
             nmax = max(1, int(u_max / u_step))
-            moving = _moving_set(J, u_probe)
+            pieces = _moving_pieces(J, meshed, u_probe)
+            moving = set().union(*pieces)
             static = [n for n in sc.names if n not in moving]
-            if not moving or not static:
+            if not moving or (not static and len(pieces) == 1):
                 # nothing can collide; treat as free
                 out[J.name] = {
                     "lower": round(-u_max, 5),
@@ -512,25 +546,35 @@ def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
                 for n in static:
                     set_T(n)
                 st_mgr.setup()
-                mv_mgr = fcl.DynamicAABBTreeCollisionManager()
-                mv_mgr.registerObjects([objs[n] for n in moving])
-                mv_mgr.setup()
+                # one manager per rigid piece: the pieces a mimic couples
+                # move relative to each other, so they are collided with each
+                # other as well as with the static links
+                mv_mgrs = []
+                for piece in pieces:
+                    mv_mgr = fcl.DynamicAABBTreeCollisionManager()
+                    mv_mgr.registerObjects([objs[n] for n in piece])
+                    mv_mgr.setup()
+                    mv_mgrs.append(mv_mgr)
 
                 def _pairs(mag, direction):
                     J.joint_angle(direction * mag)
                     for n in moving:
                         set_T(n)
-                    mv_mgr.update()          # refresh AABBs after the move
-                    cdata = fcl.CollisionData(request=_req)
-                    mv_mgr.collide(st_mgr, cdata, fcl.defaultCollisionCallback)
+                    for mgr in mv_mgrs:
+                        mgr.update()         # refresh AABBs after the move
                     depth = {}
-                    for c in cdata.result.contacts:
-                        a = geom2name.get(id(c.o1))
-                        b = geom2name.get(id(c.o2))
-                        if a and b:
-                            k = frozenset((a, b))
-                            depth[k] = max(depth.get(k, 0.0),
-                                           abs(c.penetration_depth))
+                    for i, mgr in enumerate(mv_mgrs):
+                        for other in [st_mgr] + mv_mgrs[i + 1:]:
+                            cdata = fcl.CollisionData(request=_req)
+                            mgr.collide(other, cdata,
+                                        fcl.defaultCollisionCallback)
+                            for c in cdata.result.contacts:
+                                a = geom2name.get(id(c.o1))
+                                b = geom2name.get(id(c.o2))
+                                if a and b:
+                                    k = frozenset((a, b))
+                                    depth[k] = max(depth.get(k, 0.0),
+                                                   abs(c.penetration_depth))
                     return {k for k, v in depth.items() if v > margin}
                 return _pairs
 
@@ -538,7 +582,7 @@ def sweep_limits(robot, meshes, step_deg=6.0, max_deg=180.0, margin_deg=2.0,
             hull_pairs = _make_pairs(hull_objs, hull_g2n, hull_set_T,
                                      sc_hull.margin)
 
-            # baseline: moving-vs-static pairs already in contact at HOME (mesh)
+            # baseline: pairs already in contact at HOME (mesh)
             ignore = raw_pairs(0.0, 1) | sc.baseline
 
             def _collides(mag, direction):
