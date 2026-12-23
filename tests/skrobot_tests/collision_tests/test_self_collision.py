@@ -54,11 +54,54 @@ _URDF = """<?xml version="1.0"?>
 """
 
 
-def _load_robot():
+# Two upright bars hinged 0.2 m apart; the right one mirrors the left, so both
+# lean towards each other.  Their inner top corners meet half way, at
+#   0.3 sin(theta) + 0.01 cos(theta) = 0.1  ->  theta ~ 17.55 deg.
+# Neither bar can reach the base, so nothing but this contact limits them.
+_COUPLED_URDF = """<?xml version="1.0"?>
+<robot name="coupled_bars">
+  <link name="base_link">
+    <visual>
+      <origin xyz="0 0 -0.05" rpy="0 0 0"/>
+      <geometry><box size="0.1 0.1 0.04"/></geometry>
+    </visual>
+  </link>
+  <link name="left_bar">
+    <visual>
+      <origin xyz="0 0 0.15" rpy="0 0 0"/>
+      <geometry><box size="0.02 0.02 0.3"/></geometry>
+    </visual>
+  </link>
+  <link name="right_bar">
+    <visual>
+      <origin xyz="0 0 0.15" rpy="0 0 0"/>
+      <geometry><box size="0.02 0.02 0.3"/></geometry>
+    </visual>
+  </link>
+  <joint name="left" type="revolute">
+    <parent link="base_link"/>
+    <child link="left_bar"/>
+    <origin xyz="-0.1 0 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.14" upper="3.14" effort="1" velocity="1"/>
+  </joint>
+  <joint name="right" type="revolute">
+    <parent link="base_link"/>
+    <child link="right_bar"/>
+    <origin xyz="0.1 0 0" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-3.14" upper="3.14" effort="1" velocity="1"/>
+    <mimic joint="left" multiplier="-1"/>
+  </joint>
+</robot>
+"""
+
+
+def _load_robot(urdf=_URDF):
     from skrobot.models.urdf import RobotModelFromURDF
     with tempfile.NamedTemporaryFile('w', suffix='.urdf',
                                      delete=False) as f:
-        f.write(_URDF)
+        f.write(urdf)
         path = f.name
     try:
         return RobotModelFromURDF(urdf_file=path)
@@ -127,6 +170,46 @@ class TestSweepLimits(unittest.TestCase):
         self.assertLess(limits['lower'], -math.radians(90.0))
         # the sweep must restore the pre-call pose
         self.assertAlmostEqual(float(robot.pitch.joint_angle()), 0.0)
+
+    def test_mimic_coupled_links_limit_each_other(self):
+        robot = _load_robot(_COUPLED_URDF)
+        result = sweep_limits(robot, link_meshes(robot),
+                              step_deg=5, margin_deg=0.0)['left']
+        self.assertEqual(result['hit_upper'], ('left_bar', 'right_bar'))
+        self.assertAlmostEqual(math.degrees(result['upper']), 17.55, delta=1)
+        self.assertIsNone(result['hit_lower'])
+        self.assertFalse(result['continuous'])
+
+    def test_coupled_links_limit_each_other_without_a_static_link(self):
+        robot = _load_robot(_COUPLED_URDF)
+        meshes = link_meshes(robot)
+        del meshes['base_link']
+        result = sweep_limits(robot, meshes,
+                              step_deg=5, margin_deg=0.0)['left']
+        self.assertAlmostEqual(math.degrees(result['upper']), 17.55, delta=1)
+
+    def test_uncoupled_links_do_not_limit_each_other_beyond_home(self):
+        robot = _load_robot(_COUPLED_URDF.replace(
+            '<mimic joint="left" multiplier="-1"/>', ''))
+        result = sweep_limits(robot, link_meshes(robot),
+                              step_deg=5, margin_deg=0.0)['left']
+        # the right bar stays upright, so the left one gets further
+        self.assertGreater(math.degrees(result['upper']), 25)
+
+    def test_moving_link_without_a_mesh_is_left_out(self):
+        frame = """  <link name="tool_frame"/>
+  <joint name="tool" type="fixed">
+    <parent link="bar"/>
+    <child link="tool_frame"/>
+    <origin xyz="0.3 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>"""
+        plain = _load_robot()
+        framed = _load_robot(_URDF.replace('</robot>', frame))
+        self.assertIn('tool_frame', [ln.name for ln in framed.link_list])
+        self.assertEqual(
+            sweep_limits(framed, link_meshes(framed), step_deg=2),
+            sweep_limits(plain, link_meshes(plain), step_deg=2))
 
     def test_parts_based_model_is_rejected(self):
         robot = _load_robot()
