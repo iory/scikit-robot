@@ -1098,7 +1098,7 @@ class MitsubaViewer(object):
         would otherwise collapse geometry that shares the same mesh *and* colour
         (e.g. a robot's symmetric left/right parts, or a marker box that happens
         to match one) into a single shape. A merged shape exposes no per-object
-        ``vertex_positions`` in ``traverse``, so those objects could not be moved
+        vertex array in ``traverse``, so those objects could not be moved
         independently and would freeze at their initial pose during redraws.
         Keeping every object as its own shape is what makes the incremental
         transform update below correct for links and markers.
@@ -1112,6 +1112,41 @@ class MitsubaViewer(object):
             # _render_scene, just less efficiently.
             return self.mi.load_dict(self._scene_dict())
 
+    def _vertex_param(self, shape, kind):
+        """Return the key of a shape's vertex array in the traversed scene.
+
+        Mitsuba 3.10 renamed ``vertex_positions`` to ``positions`` and
+        ``vertex_normals`` to ``normals``.
+
+        Parameters
+        ----------
+        shape : str
+            Name of the shape in the scene dict.
+        kind : str
+            ``'positions'`` or ``'normals'``.
+
+        Returns
+        -------
+        key : str or None
+            None when the scene has no such array for this shape, or only
+            an empty one, which Mitsuba 3.10 refuses to be written back.
+        """
+        for name in (kind, 'vertex_' + kind):
+            key = shape + '.' + name
+            if key in self._params and np.size(self._params[key]) > 0:
+                return key
+        return None
+
+    def _set_vertex_param(self, key, values):
+        """Write an (N, 3) array to a shape's vertex array.
+
+        Mitsuba 3.10 holds it as an (N, 3) tensor, older ones as a flat array.
+        """
+        if len(self._params[key].shape) == 2:
+            self._params[key] = self.mi.TensorXf(np.asarray(values, np.float32))
+        else:
+            self._params[key] = self.mi.Float(np.ravel(values))
+
     def _build_scene(self):
         """Compile the scene once and remember each mesh's local geometry
         so later frames update only vertex transforms (no reload)."""
@@ -1121,8 +1156,8 @@ class MitsubaViewer(object):
         self._mesh_local = {}
         self._untracked = {}
         for key, (link, _ply, _color) in self._links.items():
-            vpk = 'm_' + key + '.vertex_positions'
-            if vpk not in self._params:
+            vpk = self._vertex_param('m_' + key, 'positions')
+            if vpk is None:
                 # Mitsuba merged this link's shape with an identical one, so it
                 # has no independently updatable vertices. Remember it and its
                 # current pose so _render_scene rebuilds when it actually moves,
@@ -1133,8 +1168,8 @@ class MitsubaViewer(object):
             coords = link.worldcoords()
             entry = {'kind': 'link', 'link': link, 'vpk': vpk,
                      'v': coords.inverse_transform_vector(v0)}
-            nk = 'm_' + key + '.vertex_normals'
-            if nk in self._params:
+            nk = self._vertex_param('m_' + key, 'normals')
+            if nk is not None:
                 n0 = np.array(self._params[nk]).reshape(-1, 3)
                 entry['nk'] = nk
                 entry['n'] = coords.inverse_rotate_vector(n0)
@@ -1142,9 +1177,9 @@ class MitsubaViewer(object):
         for name, marker in self._extra.items():
             if marker.get('type') != 'ply' or 'to_world' not in marker:
                 continue
-            vpk = name + '.vertex_positions'
+            vpk = self._vertex_param(name, 'positions')
             ukey = 'marker:' + name
-            if vpk not in self._params:
+            if vpk is None:
                 # Same merged-shape guard as links: if a marker was merged and
                 # lost per-shape vertices, rebuild when it moves so it never
                 # freezes at its initial pose.
@@ -1157,8 +1192,8 @@ class MitsubaViewer(object):
             # scaling), so recover local points with the full 4x4 inverse.
             entry = {'kind': 'marker', 'name': name, 'vpk': vpk,
                      'v': self._transform_points(v0, T_inv)}
-            nk = name + '.vertex_normals'
-            if nk in self._params:
+            nk = self._vertex_param(name, 'normals')
+            if nk is not None:
                 n0 = np.array(self._params[nk]).reshape(-1, 3)
                 entry['nk'] = nk
                 entry['n'] = np.dot(n0, T[:3, :3])
@@ -1197,25 +1232,25 @@ class MitsubaViewer(object):
         for entry in self._mesh_local.values():
             if entry['kind'] == 'link':
                 coords = entry['link'].worldcoords()
-                self._params[entry['vpk']] = mi.Float(
-                    coords.transform_vector(entry['v']).ravel())
+                self._set_vertex_param(
+                    entry['vpk'], coords.transform_vector(entry['v']))
                 if 'nk' in entry:
-                    self._params[entry['nk']] = mi.Float(
-                        coords.rotate_vector(entry['n']).ravel())
+                    self._set_vertex_param(
+                        entry['nk'], coords.rotate_vector(entry['n']))
                 continue
             marker = self._extra.get(entry['name'])
             if marker is None or 'to_world' not in marker:
                 continue
             T = np.asarray(marker['to_world'].matrix, float)
-            self._params[entry['vpk']] = mi.Float(
-                self._transform_points(entry['v'], T).ravel())
+            self._set_vertex_param(
+                entry['vpk'], self._transform_points(entry['v'], T))
             if 'nk' in entry:
                 # A scaled marker changes normal length; renormalise after
                 # applying the inverse-linear normal transform.
                 n = np.dot(entry['n'], np.linalg.inv(T[:3, :3]))
                 n_norm = np.linalg.norm(n, axis=1, keepdims=True)
                 n_norm[n_norm == 0.0] = 1.0
-                self._params[entry['nk']] = mi.Float((n / n_norm).ravel())
+                self._set_vertex_param(entry['nk'], n / n_norm)
         if 'sensor.to_world' in self._params:
             eye, target, up = self._effective_camera()
             self._params['sensor.to_world'] = mi.Transform4f(
