@@ -763,7 +763,9 @@ class TestMitsubaViewerRender(unittest.TestCase):
 
     def test_variant_via_arg_and_env(self):
         import mitsuba as mi
-        target = list(mi.variants())[0]
+        # not simply the first one: a compiled-in CUDA variant cannot be
+        # selected on a machine without an NVIDIA GPU
+        target = next(v for v in mi.variants() if v.startswith('scalar'))
         viewer = MitsubaViewer(resolution=(32, 32), spp=1, variant=target)
         self.assertEqual(viewer.mi.variant(), target)
         os.environ['SKROBOT_MITSUBA_VARIANT'] = target

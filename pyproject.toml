@@ -89,8 +89,10 @@ all = [
     "DracoPy",
     "coacd",
     "usd-core",
-    "jax",
-    "jaxlib",
+    # jaxlie 1.x reads a private registry that jax 0.12.2 removed, so that
+    # importing jaxlie fails there
+    "jax<0.12.2",
+    "jaxlib<0.12.2",
     "jaxlie",
     "python-fcl",
     "mujoco",
