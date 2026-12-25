@@ -299,6 +299,15 @@ class TestMath(unittest.TestCase):
         for rec_mat, expected_mat in zip(rec_mats, expected_mats):
             testing.assert_array_almost_equal(rec_mat, expected_mat)
 
+    def test_rodrigues_zero_rotation_vector(self):
+        # A zero axis-angle vector means no rotation.
+        testing.assert_array_equal(rodrigues([0, 0, 0]), np.eye(3))
+
+        # A zero row must not affect the other rotations of the batch.
+        rec_mats = rodrigues([[0, 0, 0], [0, 0, pi / 2]])
+        testing.assert_array_almost_equal(
+            rec_mats, [np.eye(3), rpy_matrix(pi / 2, 0, 0)])
+
     def test_rotate_vector(self):
         testing.assert_array_almost_equal(
             rotate_vector_by_axis_angle([1, 0, 0], pi / 6.0, [1, 0, 0]),
