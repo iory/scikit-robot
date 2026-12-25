@@ -2129,7 +2129,11 @@ def rodrigues(axis, theta=None, skip_normalization=False):
         theta = np.full(axis.shape[0], theta, dtype=np.float64)
 
     # Normalize the axes
-    norm = axis / np.linalg.norm(axis, axis=1)[:, np.newaxis]
+    # A zero vector has no direction. Leave it as is, which results in
+    # the identity matrix (same as axis_angle_vector_to_rotation_matrix).
+    axis_length = np.linalg.norm(axis, axis=1)
+    axis_length[axis_length == 0] = 1.0
+    norm = axis / axis_length[:, np.newaxis]
 
     # Cross-product matrix construction
     zeros = np.zeros(norm.shape[0])
