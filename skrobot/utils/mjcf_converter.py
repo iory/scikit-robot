@@ -29,6 +29,9 @@ mimic couplings) and emits a clean MJCF:
 * one ``<position>`` actuator per actuated (non-mimic) joint (optional).
 * ``joint_damping='backemf'`` -> each joint's own ``effort / velocity``, so a
   robot built from several motor types is not damped as if it had one.
+* ``home`` -> a ``home`` keyframe. A joint it does not name starts at the value
+  of its range nearest to 0. ``qpos0`` stays the zero pose of the URDF, so a
+  model with a range that leaves out 0 is to be started from the keyframe.
 * ``home_base_height='auto'`` -> the home keyframe's base height measured from
   the emitted geometry, so the model rests on the floor.
 * ``<compiler angle="radian">`` so radians match ROS.
@@ -570,6 +573,64 @@ def _expand_home(home, urdf):
     return expanded
 
 
+def _mimic_source(joint, joints):
+    """``(name, multiplier, offset)`` of the joint that ``joint`` follows in
+    the end, through any chain of mimics; ``(joint.name, 1.0, 0.0)`` for a
+    joint that follows none."""
+    name, multiplier, offset = joint.name, 1.0, 0.0
+    seen = {name}
+    mimic = getattr(joint, "mimic", None)
+    while mimic is not None and mimic.joint in joints \
+            and mimic.joint not in seen:
+        name = mimic.joint
+        seen.add(name)
+        offset += multiplier * mimic.offset
+        multiplier *= mimic.multiplier
+        mimic = getattr(joints[name], "mimic", None)
+    return name, multiplier, offset
+
+
+def _home_angles(home, urdf):
+    """The ``home`` pose completed for every hinge / slide joint.
+
+    A joint that ``home`` does not name takes the value of its range nearest
+    to 0, so 0 whenever the range holds it.  Started at 0 outside its range,
+    it would be thrown back by the limit and by its servo in the first steps.
+    A mimic joint takes the value its equality constraint asks for, and the
+    joint it follows a value that keeps both in range where there is one.
+    """
+    joints = {j.name: j for j in urdf.joints
+              if j.joint_type in ("revolute", "continuous", "prismatic")}
+    sources = {name: _mimic_source(j, joints) for name, j in joints.items()}
+    ranges = {name: _position_range(j) or (-np.inf, np.inf)
+              for name, j in joints.items()}
+    # what the joints that follow it leave of a joint's range
+    shared = dict(ranges)
+    for name, (source, multiplier, offset) in sources.items():
+        if name == source or multiplier == 0:
+            continue
+        ends = sorted((end - offset) / multiplier for end in ranges[name])
+        shared[source] = (max(shared[source][0], ends[0]),
+                          min(shared[source][1], ends[1]))
+    angles = dict(home)
+    for name, (source, multiplier, offset) in sources.items():
+        if name in home:
+            continue
+        value = home.get(source)
+        if value is None:
+            lower, upper = shared[source]
+            if lower > upper:
+                logger.warning(
+                    "No position of joint %s keeps it and the joints that "
+                    "mimic it in their ranges; the home pose leaves one of "
+                    "them outside", source)
+                lower, upper = ranges[source]
+            value = min(max(0.0, lower), upper)
+        # + 0.0: no "-0" in the file
+        angles[name] = multiplier * float(value) + offset + 0.0
+    return angles
+
+
 def _is_frame(link, joint_from_parent, urdf, children_map):
     """Whether ``link`` is a pure frame: hung from its parent by a fixed
     joint, with no geometry and no mass of its own, and nothing but frames
@@ -866,7 +927,9 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
     home : dict[str, float] or None
         Optional joint-name -> angle (rad) map. When given, a ``<keyframe>``
         named ``home`` is emitted so callers can reset to a known stable pose.
-        Joints absent from the map default to 0.
+        A joint absent from the map takes the value of its range nearest to 0
+        (0 when the range holds it, or without a range), and a mimic joint the
+        value that follows from the joint it mimics.
     home_base_height : float or 'auto'
         Base-link height (m) used for the free-joint part of the home keyframe
         when ``floating_base`` is True. ``'auto'`` measures it instead: the
@@ -1072,9 +1135,10 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
                 ET.SubElement(act, "position", a)
 
     # home keyframe: qpos = [free-joint (7)] + one entry per movable joint,
-    # in creation order (qpos_layout). Joints absent from `home` default to 0.
+    # in creation order (qpos_layout).
     home = _expand_home(home, urdf)
     if home is not None:
+        home = _home_angles(home, urdf)
         if home_base_height == "auto":
             home_base_height = _ground_clearance(worldbody, assets, home)
         qpos = []
