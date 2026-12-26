@@ -301,6 +301,115 @@ class TestAutoHomeBaseHeight(unittest.TestCase):
         self.assertLess(folded[2], straight[2])
 
 
+def _chain_urdf(joints):
+    """A chain of 1 kg links, one joint each: ``(name, type, inner XML)``."""
+    link = ('<link name="{}"><inertial><mass value="1"/>'
+            '<inertia ixx="1e-3" ixy="0" ixz="0" iyy="1e-3" iyz="0" '
+            'izz="1e-3"/></inertial></link>')
+    out = [link.format('l0')]
+    for i, (name, kind, inner) in enumerate(joints):
+        out.append(link.format('l{}'.format(i + 1)))
+        out.append(
+            '<joint name="{}" type="{}"><parent link="l{}"/>'
+            '<child link="l{}"/><axis xyz="0 0 1"/>{}</joint>'.format(
+                name, kind, i, i + 1, inner))
+    return '<robot name="chain">' + ''.join(out) + '</robot>'
+
+
+def _limit(lower, upper):
+    return ('<limit lower="{}" upper="{}" effort="10" velocity="3"/>'
+            .format(lower, upper))
+
+
+class TestHomeStaysInRange(unittest.TestCase):
+    """A joint that ``home`` does not name starts inside its range."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _convert(self, joints, home=None):
+        urdf = os.path.join(self.tmpdir, 'chain.urdf')
+        with open(urdf, 'w') as f:
+            f.write(_chain_urdf(joints))
+        out_path = os.path.join(self.tmpdir, 'chain.xml')
+        urdf_to_mjcf(urdf, out_path, home=home or {})
+        return out_path
+
+    def _home(self, joints, home=None):
+        root = ET.parse(self._convert(joints, home)).getroot()
+        return root.find('keyframe').find('key').get('qpos')
+
+    def test_the_end_of_the_range_nearest_to_zero(self):
+        for kind in ('revolute', 'prismatic'):
+            self.assertEqual(
+                self._home([('below', kind, _limit(-1.99, -0.24)),
+                            ('above', kind, _limit(0.3, 1.5))]),
+                '-0.24 0.3')
+
+    def test_zero_where_the_range_holds_it(self):
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(-1, 1)),
+                        ('b', 'revolute', _limit(-1, 0)),
+                        ('c', 'revolute', _limit(0, 1)),
+                        ('d', 'continuous', '')]),
+            '0 0 0 0')
+
+    def test_a_named_joint_is_left_as_given(self):
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(0.3, 1.5)),
+                        ('b', 'revolute', _limit(0.3, 1.5))],
+                       home={'a': 1.0}), '1 0.3')
+
+    def test_a_mimic_joint_goes_with_the_joint_it_follows(self):
+        mimic = '<mimic joint="a" multiplier="-2" offset="0.1"/>'
+        follower = ('b', 'revolute', _limit(-3, 3) + mimic)
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(0.5, 1)), follower]),
+            '0.5 -0.9')
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(-1, 1)), follower],
+                       home={'a': 0.2}), '0.2 -0.3')
+
+    def test_the_range_of_a_mimic_joint_counts_too(self):
+        mimic = '<mimic joint="a" multiplier="-1"/>'
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(-1, 1)),
+                        ('b', 'revolute', _limit(0.4, 1) + mimic)]),
+            '-0.4 0.4')
+        # through a second mimic: c = -(2 b) = 2 a
+        self.assertEqual(
+            self._home([('a', 'revolute', _limit(-1, 1)),
+                        ('b', 'revolute', _limit(-1, 1) + mimic),
+                        ('c', 'revolute', _limit(0.5, 2)
+                         + '<mimic joint="b" multiplier="-2"/>')]),
+            '0.25 -0.25 0.5')
+
+    def test_ranges_no_pose_satisfies_keep_the_followed_joint_in_its_own(self):
+        with self.assertLogs('skrobot.utils.mjcf_converter', 'WARNING'):
+            home = self._home([
+                ('a', 'revolute', _limit(0.5, 1)),
+                ('b', 'revolute', _limit(2, 3) + '<mimic joint="a"/>')])
+        self.assertEqual(home, '0.5 0.5')
+
+    def test_the_model_rests_where_it_starts(self):
+        try:
+            import mujoco
+        except ImportError:
+            self.skipTest('mujoco is not installed')
+        model = mujoco.MjModel.from_xml_path(
+            self._convert([('a', 'revolute', _limit(-1.99, -0.24))]))
+        data = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, data, 0)
+        fastest = 0.0
+        for _ in range(200):
+            mujoco.mj_step(model, data)
+            fastest = max(fastest, abs(data.qvel[0]))
+        self.assertLess(fastest, 1e-3)
+
+
 _TWO_LINK_URDF = """<?xml version="1.0"?>
 <robot name="hand">
   <link name="base_link">

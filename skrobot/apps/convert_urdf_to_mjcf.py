@@ -53,9 +53,10 @@ Examples:
                              "effort/velocity -- the torque-speed slope of that "
                              "joint's own servo")
     parser.add_argument('--home', action='store_true',
-                        help="Emit a 'home' keyframe at all-zero joint angles, "
-                             "with the base height measured so nothing starts "
-                             'below the floor')
+                        help="Emit a 'home' keyframe with every joint at 0 (at the "
+                             'end of its range nearest to 0 when the range '
+                             'leaves 0 out), with the base height measured so '
+                             'nothing starts below the floor')
     parser.add_argument('--convex-decompose-collision', action='store_true',
                         help='CoACD-decompose collision meshes into convex parts '
                              '(accurate but slow; needs the coacd package)')
