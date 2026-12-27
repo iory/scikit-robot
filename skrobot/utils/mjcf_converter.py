@@ -813,9 +813,10 @@ def _collision_extreme_z(body_el, rot, pos, assets, scales):
 
 
 def _ground_clearance(worldbody, assets, home):
-    """Base height at which nothing sits below ``z = 0`` in the ``home`` pose.
+    """How far to lift the model so nothing is below ``z = 0`` in ``home``.
 
-    Walks the emitted body tree with the base at the origin, so what is measured
+    Walks the emitted body tree with the base at the pose its ``<body>`` has
+    (the origin, or that of the joint to ``world``), so what is measured
     is the geometry that actually reached the MJCF -- not the URDF's, which may
     carry sub-meshes MuJoCo could not compile.  Measured over every collision
     geom rather than a guessed set of feet, so a low-slung belly does not spawn
@@ -845,6 +846,35 @@ def _ground_clearance(worldbody, assets, home):
 
     walk(worldbody, np.eye(3), np.zeros(3))
     return 0.0 if lowest[0] is None else -lowest[0]
+
+
+def _free_base_qpos(worldbody, base_height, clearance):
+    """The free joint's part of the home keyframe.
+
+    A free joint's qpos is the pose of its body in the world, not an offset
+    from the ``pos`` / ``quat`` the ``<body>`` carries, so those have to be in
+    it: a base hung from a ``world`` link by a joint with an origin would
+    otherwise start somewhere else than the model puts it.
+
+    Parameters
+    ----------
+    worldbody : xml.etree.ElementTree.Element
+        ``<worldbody>`` holding the body with the ``<freejoint>``.
+    base_height : float or None
+        Height (m) the base is to have, or None to lift it by ``clearance``.
+    clearance : float
+        Lift (m) that puts the model on the floor.
+
+    Returns
+    -------
+    qpos : list of float
+        ``[x, y, z, qw, qx, qy, qz]``.
+    """
+    body = next(b for b in worldbody.findall("body")
+                if b.find("freejoint") is not None)
+    x, y, z = _attr_floats(body, "pos", "0 0 0")
+    z = z + clearance if base_height is None else base_height
+    return [x, y, z] + list(_attr_floats(body, "quat", "1 0 0 0"))
 
 
 def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
@@ -932,7 +962,8 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
         value that follows from the joint it mimics.
     home_base_height : float or 'auto'
         Base-link height (m) used for the free-joint part of the home keyframe
-        when ``floating_base`` is True. ``'auto'`` measures it instead: the
+        when ``floating_base`` is True; the rest of the base's pose there is
+        the one its ``<body>`` has. ``'auto'`` measures the height instead: the
         height at which no collision geom sits below the floor in the home pose,
         so the model rests on the ground rather than starting inside it or
         dropping into it.
@@ -1139,11 +1170,14 @@ def urdf_to_mjcf(urdf, out_path, mesh_dir=None, floating_base=False,
     home = _expand_home(home, urdf)
     if home is not None:
         home = _home_angles(home, urdf)
-        if home_base_height == "auto":
-            home_base_height = _ground_clearance(worldbody, assets, home)
         qpos = []
         if has_free_joint:
-            qpos += [0.0, 0.0, float(home_base_height), 1.0, 0.0, 0.0, 0.0]
+            if home_base_height == "auto":
+                qpos += _free_base_qpos(
+                    worldbody, None, _ground_clearance(worldbody, assets, home))
+            else:
+                qpos += _free_base_qpos(
+                    worldbody, float(home_base_height), 0.0)
         for jname in qpos_layout:
             qpos.append(float(home.get(jname, 0.0)))
         key_el = ET.SubElement(root, "keyframe")

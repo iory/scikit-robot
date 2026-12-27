@@ -300,6 +300,36 @@ class TestAutoHomeBaseHeight(unittest.TestCase):
                             home={'hip': np.pi / 2.0})
         self.assertLess(folded[2], straight[2])
 
+    def _hang_from_world(self, origin):
+        with open(self.urdf, 'w') as f:
+            f.write(_LEGGED_URDF.replace(
+                '</robot>',
+                '<link name="world"/><joint name="world_to_base" type="fixed">'
+                '<parent link="world"/><child link="base_link"/>'
+                '<origin {}/></joint></robot>'.format(origin)))
+
+    def test_a_base_hung_from_world_keeps_its_pose(self):
+        # the qpos of a free joint is the pose of the base in the world: what
+        # the <body> carries has to be in it, only lifted onto the floor
+        self._hang_from_world('xyz="0.1 -0.2 0.4" rpy="0 0 1.5707963267948966"')
+        qpos = self._qpos(home_base_height='auto')
+        np.testing.assert_allclose(
+            qpos[:7], [0.1, -0.2, 0.325, 0.5 ** 0.5, 0, 0, 0.5 ** 0.5],
+            atol=1e-6)
+
+    def test_auto_height_measures_a_tilted_base_as_it_starts(self):
+        # upside down, the leg points up and the torso is what rests
+        self._hang_from_world('xyz="0 0 0.4" rpy="3.141592653589793 0 0"')
+        qpos = self._qpos(home_base_height='auto')
+        self.assertLess(qpos[2], 0.2)
+        np.testing.assert_allclose(np.abs(qpos[3:7]), [0, 1, 0, 0], atol=1e-6)
+
+    def test_an_explicit_height_is_the_height_of_a_hung_base(self):
+        self._hang_from_world('xyz="0.1 0 0.4" rpy="0 0 0"')
+        np.testing.assert_allclose(
+            self._qpos(home_base_height=0.5)[:7], [0.1, 0, 0.5, 1, 0, 0, 0],
+            atol=1e-9)
+
 
 def _chain_urdf(joints):
     """A chain of 1 kg links, one joint each: ``(name, type, inner XML)``."""
