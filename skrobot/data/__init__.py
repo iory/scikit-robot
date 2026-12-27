@@ -12,6 +12,10 @@ _legacy_notice_shown = False
 
 _pooch = None
 
+# Attempts after the first one that failed. pooch waits 1, 2, 3, ... seconds
+# between them, so a download that cannot succeed is given up on after 10 s.
+_DOWNLOAD_RETRIES = 4
+
 
 def _lazy_pooch():
     global _pooch
@@ -162,6 +166,10 @@ def _retrieve(url, fname, md5, extract=False):
     the lock, one worker can observe a half-extracted tarball written by
     another worker and raise ``ValueError: ... is not a file``.
 
+    A failed download is retried ``_DOWNLOAD_RETRIES`` times, because GitHub
+    now and then answers 503 for a file it serves a moment later.
+    ``pooch.retrieve`` has no such option, hence the ``Pooch`` object.
+
     On download failure the original exception is re-raised unchanged; a
     human-readable summary is additionally written to stderr so that users
     running scripts interactively are not left reading a bare stack trace.
@@ -176,13 +184,13 @@ def _retrieve(url, fname, md5, extract=False):
     processor = pooch.Untar(extract_dir='.') if extract else None
     try:
         with FileLock(lock_path):
-            pooch.retrieve(
-                url=url,
-                known_hash='md5:{}'.format(md5),
+            pooch.create(
                 path=cache_dir,
-                fname=fname,
-                processor=processor,
-            )
+                base_url='',
+                registry={fname: 'md5:{}'.format(md5)},
+                urls={fname: url},
+                retry_if_failed=_DOWNLOAD_RETRIES,
+            ).fetch(fname, processor=processor)
     except Exception as e:
         _print_download_error(url, fname, cache_dir, e)
         raise

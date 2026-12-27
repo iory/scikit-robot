@@ -220,9 +220,6 @@ class TestMitsubaViewerRegistration(unittest.TestCase):
 class TestMitsubaViewerRender(unittest.TestCase):
 
     def setUp(self):
-        os.environ.setdefault(
-            'SKROBOT_CACHE_DIR', os.path.join(
-                tempfile.gettempdir(), 'skrobot_cache'))
         self.robot = skrobot.models.Panda()
         # small image + low spp keeps the offscreen render fast for CI
         self.viewer = MitsubaViewer(resolution=(160, 120), spp=4)

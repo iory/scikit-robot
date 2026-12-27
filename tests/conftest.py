@@ -1,13 +1,20 @@
-"""Session-wide checks that run before any test does.
+"""Session-wide checks and setup that run before any test does.
 
-Right now there is one, and it exists because the failure it catches is
-otherwise unreadable: a machine whose BLAS returns wrong numbers produces a
-misshapen robot and a test failure several layers away from the cause.
+The check exists because the failure it catches is otherwise unreadable: a
+machine whose BLAS returns wrong numbers produces a misshapen robot and a test
+failure several layers away from the cause.
+
+The setup hands robot-model archives that were downloaded beforehand to the
+cache the tests read, so that a CI run does not download them again.
 """
 
+import os
+import shutil
 import sys
 
 import numpy as np
+
+from skrobot.data import get_cache_dir
 
 
 def _homogeneous_product_is_correct():
@@ -38,8 +45,31 @@ def _homogeneous_product_is_correct():
     return np.abs(product - points * 10.0).max() <= 1e-9
 
 
+def _seed_model_cache():
+    """Copy pre-downloaded model archives into this process's cache.
+
+    Under pytest-xdist every worker has a cache directory of its own, so each
+    one would download every model it needs. ``SKROBOT_TEST_MODELS_DIR`` names
+    a directory filled by ``.github/scripts/fetch_test_models.py``; an archive
+    copied from there passes the hash check in ``skrobot.data`` and is
+    extracted without a request. Does nothing when the variable is not set.
+    """
+    source = os.environ.get('SKROBOT_TEST_MODELS_DIR')
+    if not source:
+        return
+    if not os.path.isdir(source):
+        raise SystemExit(
+            'SKROBOT_TEST_MODELS_DIR is not a directory: {}'.format(source))
+    shutil.copytree(source, get_cache_dir(), dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('*.lock'))
+
+
 def pytest_sessionstart(session):
     if _homogeneous_product_is_correct():
+        # the xdist controller runs no tests itself
+        if hasattr(session.config, 'workerinput') \
+                or not session.config.getoption('numprocesses', None):
+            _seed_model_cache()
         return
     sys.stderr.write(
         '\nnumpy on this machine returns wrong results for the matrix '

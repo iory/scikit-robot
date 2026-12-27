@@ -1,5 +1,6 @@
 import os
 import os.path as osp
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,9 +51,12 @@ class TestConsoleScripts(unittest.TestCase):
         reason="Skip in Python 2, Python 3.6, and Python 3.13+ (open3d not supported)")
     def test_convert_urdf_mesh(self):
         with tempfile.TemporaryDirectory() as tmp_output:
-            os.environ['SKROBOT_CACHE_DIR'] = tmp_output
-            urdfpath = fetch_urdfpath()
-            urdf_dir = osp.dirname(urdfpath)
+            # A copy, because the commands below write next to the URDF and
+            # --inplace overwrites it.
+            urdf_dir = osp.join(tmp_output, 'fetch_description')
+            cached_urdfpath = fetch_urdfpath()
+            shutil.copytree(osp.dirname(cached_urdfpath), urdf_dir)
+            urdfpath = osp.join(urdf_dir, osp.basename(cached_urdfpath))
 
             out_urdfpath = osp.join(urdf_dir, 'fetch_0.urdf')
             out_stl_urdfpath = osp.join(
