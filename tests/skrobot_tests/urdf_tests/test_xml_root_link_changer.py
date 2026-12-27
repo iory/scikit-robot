@@ -1,6 +1,7 @@
 """Test for XML-based URDF root link changer."""
 
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -410,6 +411,24 @@ class TestGeometricFidelity(unittest.TestCase):
 
     def test_off_path_branch(self):
         self._assert_fidelity(self._urdf(self._BOX, branch=True))
+
+    def test_joints_without_origin_tags(self):
+        # an absent <origin> is the identity, on the path and off it
+        urdf = self._urdf(self._BOX_OFFSET, branch=True)
+        origins = re.findall(r'<origin [^>]*/>(?=<axis|</joint>|\n  </joint>)',
+                             urdf)
+        self.assertEqual(len(origins), 3)
+        for origin in origins:
+            with self.subTest(origin=origin):
+                self._assert_fidelity(urdf.replace(origin, ''))
+
+    def test_joint_without_axis_tag(self):
+        # an absent <axis> is 1 0 0, which has to be negated like any other
+        for joint_type in ('revolute', 'prismatic'):
+            with self.subTest(joint_type=joint_type):
+                urdf = self._urdf(self._BOX, branch=True).replace(
+                    '<axis xyz="0 0 1"/>', '')
+                self._assert_fidelity(urdf.replace('revolute', joint_type))
 
     def test_inertial_com_world_position_preserved(self):
         import numpy as np
