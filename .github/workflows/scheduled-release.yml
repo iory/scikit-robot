@@ -1,0 +1,59 @@
+name: Scheduled Patch Release
+
+# Once a day, releases what was merged into main since the last version, as a
+# patch version. Several merges on one day become one release. It only starts
+# bump-version.yml; from there on the release is the same as one started by
+# hand: a pull request that bumps the version, merged once its tests pass, then
+# the tag, PyPI and the GitHub Release (release.yml).
+#
+# .github/scripts/patch-release-needed.sh decides whether there is anything to
+# release. To hold releases back, put the label `hold-release` on any open
+# issue or pull request. Minor and major versions, and a patch that should not
+# wait, are started by hand from bump-version.yml.
+
+on:
+  schedule:
+    # 08:00 in Japan. GitHub often starts scheduled runs late, by hours at
+    # times, so this is the earliest time rather than the exact one.
+    - cron: '0 23 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only report whether a release would be started'
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: scheduled-release
+
+jobs:
+  patch-release:
+    # not in forks, where the schedule would run as well
+    if: github.repository == 'iory/scikit-robot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      # reads the test runs, and starts bump-version.yml
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          # the script compares with the latest tag
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whether a release is needed
+        id: check
+        run: .github/scripts/patch-release-needed.sh
+      - name: Start the version bump
+        # workflow_dispatch is one of the two events GITHUB_TOKEN may trigger
+        if: steps.check.outputs.release == 'true' && !inputs.dry_run
+        run: gh workflow run bump-version.yml --ref main -f bump_type=patch
