@@ -1,0 +1,39 @@
+name: Provide the robot models for the tests
+description: >-
+  Restore the robot-model archives the tests use from the cache, download
+  whatever is missing, and point tests/conftest.py at them.
+# Every pytest-xdist worker has a cache directory of its own, so without this
+# each of them downloads the models it needs, in every job of every run (PR2
+# alone is 37 MB). raw.githubusercontent.com answered that with "503
+# Backend.max_conn reached" often enough to fail six runs within three days.
+#
+# Needs pooch and filelock, so use it after scikit-robot is installed.
+runs:
+  using: composite
+  steps:
+  - name: Restore the robot models
+    id: cache
+    uses: actions/cache/restore@v5
+    with:
+      # Relative, and the same on every OS: the path is part of what
+      # identifies a cache, and one archive serves Linux and Windows.
+      path: .test-models
+      key: test-models-${{ hashFiles('skrobot/data/__init__.py', '.github/scripts/fetch_test_models.py') }}
+      enableCrossOsArchive: true
+  - name: Download the missing robot models
+    # Also run after a cache hit, where it only checks the hashes.
+    shell: bash
+    run: |
+      python .github/scripts/fetch_test_models.py .test-models
+      # not $PWD, which Git Bash on Windows spells /d/a/...
+      echo "SKROBOT_TEST_MODELS_DIR=$GITHUB_WORKSPACE/.test-models" >> "$GITHUB_ENV"
+  - name: Save the robot models
+    # Straight after the download, so that a failing test does not leave the
+    # next run to download them again.
+    if: steps.cache.outputs.cache-hit != 'true'
+    uses: actions/cache/save@v5
+    continue-on-error: true
+    with:
+      path: .test-models
+      key: ${{ steps.cache.outputs.cache-primary-key }}
+      enableCrossOsArchive: true

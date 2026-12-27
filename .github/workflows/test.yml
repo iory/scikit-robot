@@ -303,6 +303,8 @@ jobs:
         else
           uv pip install --system .\[all\]
         fi
+    - name: Provide the robot models
+      uses: ./.github/actions/test-models
 
     - name: Install NumPy and SciPy
       run: |
@@ -564,6 +566,8 @@ jobs:
     - name: Install scikit-robot
       run: |
         uv pip install --system .[all]
+    - name: Provide the robot models
+      uses: ./.github/actions/test-models
     - name: Run Pytest
       run: |
         python -m pytest -v -n auto --dist loadscope --timeout=300 --durations=0 tests --ignore=tests/skrobot_tests/viewers_tests --ignore=tests/skrobot_tests/test_examples.py
