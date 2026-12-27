@@ -91,6 +91,28 @@ def test_oriented_angle_with_default_normal(
         atol=1e-14)
 
 
+@pytest.mark.parametrize('angle_function, sign', [
+    (counter_clockwise_angle_between_vectors, 1),
+    (clockwise_angle_between_vectors, -1),
+])
+@pytest.mark.parametrize('normal_vector', [
+    [0, 0, 2],
+    (0, 0, 0.1),
+    np.array([0, 0, -5]),
+])
+def test_oriented_angle_does_not_depend_on_normal_length(
+        angle_function, sign, normal_vector):
+    v1 = [2, 0, 0]
+    for degree in [30, 90, 135, 210, 300]:
+        angle = np.deg2rad(degree)
+        v2 = [np.cos(angle), np.sin(angle), 0]
+        expected_angle = (sign * np.sign(normal_vector[2]) * angle
+                          ) % (2 * np.pi)
+        testing.assert_allclose(
+            angle_function(v1, v2, normal_vector), expected_angle,
+            atol=1e-14)
+
+
 class TestMath(unittest.TestCase):
 
     def test__check_valid_rotation(self):
