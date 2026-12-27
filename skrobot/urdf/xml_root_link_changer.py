@@ -243,6 +243,33 @@ class URDFXMLRootLinkChanger:
             return path
         return []
 
+    def _write_joint_defaults(self, path):
+        """Write out the URDF defaults of the joints that re-rooting edits.
+
+        ``<origin>`` and ``<axis>`` are optional: a joint without them has an
+        identity origin and turns about or slides along ``1 0 0``.  Both have
+        to be there before they can be changed.  The edited joints are those
+        on the path and those that hang other links on a link of the path.
+
+        Parameters
+        ----------
+        path : list of tuple
+            List of (parent_link, child_link, joint_name) tuples
+        """
+        path_links = {link for parent, child, _ in path
+                      for link in (parent, child)}
+        for joint in self.joints.values():
+            parent_elem = joint.find('parent')
+            if parent_elem is None or parent_elem.get('link') not in path_links:
+                continue
+            if joint.find('origin') is None:
+                ET.SubElement(joint, 'origin', xyz='0 0 0', rpy='0 0 0')
+            if (joint.find('axis') is None
+                    and self._joint_is_included_in_path(joint, path)
+                    and joint.get('type') in ('revolute', 'continuous',
+                                              'prismatic')):
+                ET.SubElement(joint, 'axis', xyz='1 0 0')
+
     def _reverse_joints_along_path(self, path):
         """Reverse joints along the given path.
 
@@ -251,6 +278,7 @@ class URDFXMLRootLinkChanger:
         path : list of tuple
             List of (parent_link, child_link, joint_name) tuples
         """
+        self._write_joint_defaults(path)
 
         # Cache origin/xyz,rpy values of each joint before modifying origin of joints
         joint_xyz_rpy_cache = {}
