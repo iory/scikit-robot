@@ -133,6 +133,60 @@ def sphere_capsule_distance(sphere, capsule, xp=np):
     return dist - sphere.radius - capsule.radius
 
 
+def _box_signed_distance(points, half_extents, xp):
+    """Signed distance of points in the box frame to the box surface."""
+    q = xp.abs(points) - half_extents
+    outside = xp.sqrt(xp.sum(xp.maximum(q, 0.0) ** 2, axis=-1) + 1e-10)
+    inside = xp.max(q, axis=-1)
+    return xp.where(inside > 0.0, outside, inside)
+
+
+def _segment_box_distance(p1, p2, half_extents, xp):
+    """Minimum of the box signed distance along a segment in the box frame.
+
+    The signed distance to a box is convex, so its minimum along the segment
+    is at one of a few parameters which can be computed directly: the ends,
+    where the segment crosses a face plane, where two face distances are
+    equal (inside the box), or where the distance to the faces, edges or
+    corners is stationary (outside the box).
+    """
+    p1, p2, half_extents = xp.broadcast_arrays(p1, p2, half_extents)
+    direction = p2 - p1
+
+    def safe_ratio(num, den):
+        nonzero = xp.abs(den) > 1e-12
+        return xp.where(nonzero, num / xp.where(nonzero, den, 1.0), 0.0)
+
+    # The six face distances are offset + t * slope.
+    offset = xp.concatenate([p1 - half_extents, -p1 - half_extents], axis=-1)
+    slope = xp.concatenate([direction, -direction], axis=-1)
+    crossings = xp.clip(safe_ratio(-offset, slope), 0.0, 1.0)
+
+    first, second = np.triu_indices(6, 1)
+    ties = safe_ratio(offset[..., first] - offset[..., second],
+                      slope[..., second] - slope[..., first])
+
+    # Between two crossings the same faces are in front of the point, so the
+    # squared distance outside of the box is a quadratic there.
+    ends = xp.sort(xp.concatenate(
+        [xp.zeros_like(p1[..., :1]), crossings,
+         xp.ones_like(p1[..., :1])], axis=-1), axis=-1)
+    lower = ends[..., :-1]
+    upper = ends[..., 1:]
+    middle = 0.5 * (lower + upper)
+    active = (offset[..., None, :]
+              + middle[..., None] * slope[..., None, :]) > 0.0
+    num = xp.sum(xp.where(active, (offset * slope)[..., None, :], 0.0),
+                 axis=-1)
+    den = xp.sum(xp.where(active, (slope ** 2)[..., None, :], 0.0), axis=-1)
+    stationary = xp.clip(safe_ratio(-num, den), lower, upper)
+
+    t = xp.clip(xp.concatenate([ends, ties, stationary], axis=-1), 0.0, 1.0)
+    points = p1[..., None, :] + t[..., None] * direction[..., None, :]
+    return xp.min(_box_signed_distance(
+        points, half_extents[..., None, :], xp), axis=-1)
+
+
 def sphere_box_distance(sphere, box, xp=np):
     """Compute signed distance between sphere and box.
 
@@ -158,20 +212,14 @@ def sphere_box_distance(sphere, box, xp=np):
                                  xp.swapaxes(box.rotation, -1, -2),
                                  local_center)
 
-    # Clamp to box bounds to find closest point on box surface
-    closest = xp.clip(local_center, -box.half_extents, box.half_extents)
-
-    # Distance from sphere center to closest point
-    diff = local_center - closest
-    dist_to_surface = xp.sqrt(xp.sum(diff ** 2, axis=-1) + 1e-10)
-
-    return dist_to_surface - sphere.radius
+    return _box_signed_distance(
+        local_center, box.half_extents, xp) - sphere.radius
 
 
 def capsule_box_distance(capsule, box, xp=np):
     """Compute signed distance between capsule and box.
 
-    Uses iterative closest point refinement.
+    The closest point of the capsule axis is found exactly.
 
     Parameters
     ----------
@@ -195,38 +243,8 @@ def capsule_box_distance(capsule, box, xp=np):
         p1_local = xp.einsum('...ij,...j->...i', rot_inv, p1_local)
         p2_local = xp.einsum('...ij,...j->...i', rot_inv, p2_local)
 
-    # Helper: find closest point on segment to target point
-    def closest_segment_point(seg_p1, seg_p2, target):
-        segment = seg_p2 - seg_p1
-        seg_len_sq = xp.sum(segment ** 2, axis=-1, keepdims=True) + 1e-10
-        t = xp.sum((target - seg_p1) * segment,
-                   axis=-1, keepdims=True) / seg_len_sq
-        t = xp.clip(t, 0.0, 1.0)
-        return seg_p1 + t * segment
-
-    # Iteration 1: closest point on segment to box center (origin)
-    origin = xp.zeros_like(p1_local)
-    pt_seg = closest_segment_point(p1_local, p2_local, origin)
-    pt_box = xp.clip(pt_seg, -box.half_extents, box.half_extents)
-
-    # Iteration 2: refine with closest point on segment to pt_box
-    pt_seg = closest_segment_point(p1_local, p2_local, pt_box)
-
-    # Compute SDF from segment point to box
-    # Clamp to find closest point on box surface
-    closest = xp.clip(pt_seg, -box.half_extents, box.half_extents)
-    diff = pt_seg - closest
-    dist_to_surface = xp.sqrt(xp.sum(diff ** 2, axis=-1) + 1e-10)
-
-    # For inside case: compute penetration depth as distance to nearest face
-    face_dists = box.half_extents - xp.abs(pt_seg)
-    min_face_dist = xp.min(face_dists, axis=-1)
-
-    # If inside (dist ~= 0), return negative penetration
-    is_inside = dist_to_surface < 1e-5
-    sdf = xp.where(is_inside, -min_face_dist, dist_to_surface)
-
-    return sdf - capsule.radius
+    return _segment_box_distance(
+        p1_local, p2_local, box.half_extents, xp) - capsule.radius
 
 
 def sphere_halfspace_distance(sphere, halfspace, xp=np):
