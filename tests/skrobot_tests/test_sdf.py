@@ -173,6 +173,22 @@ class TestSDF(unittest.TestCase):
         self.assertTrue(np.all(sdf.is_out_of_bounds(points_outer_bbox)))
         self.assertTrue(np.all(~sdf.is_out_of_bounds(vertices_world)))
 
+    def test_gridsdf_is_out_of_bounds_agrees_with_signed_distance(self):
+        # 4 x 5 x 6 grid points span 3 x 4 x 5 cells
+        sdf = GridSDF(np.zeros((4, 5, 6)), np.array([-1.0, 0.0, 1.0]), 0.5)
+        sdf.translate([0.1, 0.2, 0.3])
+        lower = np.array([-0.9, 0.2, 1.3])
+        upper = lower + np.array([1.5, 2.0, 2.5])
+        center = 0.5 * (lower + upper)
+        eps = 1e-6
+        for i in range(3):
+            for bound, sign in [(lower[i], -1), (upper[i], 1)]:
+                points = np.tile(center, (3, 1))
+                points[:, i] = bound + sign * np.array([-eps, eps, 0.25])
+                is_out = sdf.is_out_of_bounds(points)
+                testing.assert_array_equal(is_out, [False, True, True])
+                testing.assert_array_equal(is_out, np.isinf(sdf(points)))
+
     def test_gridsdf__signed_distance(self):
         sdf, mesh = self.gridsdf, self.bunnymesh
         vertices_world = mesh.vertices
@@ -225,6 +241,18 @@ class TestSDF(unittest.TestCase):
 
         cond_and = (sum(on_surface1) > 0) and (sum(on_surface2) > 0)
         self.assertTrue(cond_and)  # each surface has at least a single points
+
+    def test_unionsdf_surface_points_after_moving(self):
+        box = BoxSDF([0.2, 0.2, 0.2])
+        sphere = SphereSDF(0.1)
+        sphere.translate([0.5, 0, 0])
+        sdf = UnionSDF(sdf_list=[box, sphere])
+        sdf.translate([1.0, 2.0, 3.0]).rotate(0.5, 'z')
+
+        pts, sd_vals = sdf.surface_points(n_sample=100)
+        self.assertEqual(len(pts), 100)
+        testing.assert_array_almost_equal(sdf(pts), sd_vals)
+        self.assertTrue(np.all(np.abs(sd_vals) < sdf._surface_threshold))
 
     def test_union_sdf_from_robot_model(self):
         here_full_filepath = os.path.join(os.getcwd(), __file__)

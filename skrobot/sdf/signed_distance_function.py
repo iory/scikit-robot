@@ -254,10 +254,13 @@ class UnionSDF(SignedDistanceFunction):
         n_sample_last = n_sample - n_sample_each * (n_list - 1)
         num_list = [n_sample_each] * (n_list - 1) + [n_sample_last]
 
+        # The world frame of each sdf in sdf_list is the sdf frame of the
+        # union, so that the points must not be transformed again.
         points = np.vstack([sdf.surface_points(n_sample=n_sample_)[0]
                             for sdf, n_sample_
                             in zip(self.sdf_list, num_list)])
-        logicals, sd_vals = self.on_surface(points)
+        sd_vals = self._signed_distance(points)
+        logicals = np.abs(sd_vals) < self._surface_threshold
         return points[logicals], sd_vals[logicals]
 
     @classmethod
@@ -445,10 +448,11 @@ class GridSDF(SignedDistanceFunction):
         points_sdf \
             = super(GridSDF, self)._transform_pts_world_to_sdf(points_world)
         points_sdf_offset = points_sdf - self.origin[None, :]
-        points_grid = np.array(points_sdf_offset) / self._resolution
+        # n grid points span n - 1 cells
+        upper = (self._dims - 1) * self._resolution
         is_out_arr = np.logical_or(
-            (points_grid < 0).any(axis=1),
-            (points_grid >= np.array(self._dims)).any(axis=1))
+            (points_sdf_offset < 0).any(axis=1),
+            (points_sdf_offset > upper).any(axis=1))
         return is_out_arr
 
     def _signed_distance(self, points_sdf):
