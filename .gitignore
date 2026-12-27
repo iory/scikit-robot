@@ -14,3 +14,6 @@ uv.lock
 
 # written to the working directory by MuJoCo when it logs a warning
 MUJOCO_LOG.TXT
+
+# robot models downloaded once for the tests (.github/actions/test-models)
+/.test-models/
