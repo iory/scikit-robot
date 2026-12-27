@@ -1,0 +1,39 @@
+name: Set up uv
+description: >-
+  Install uv with a cache that is keyed by the dependencies in pyproject.toml
+  and not by the version of scikit-robot.
+# Installs go through `uv pip install --system` into the interpreter that
+# actions/setup-python set up before. setup-uv already keys its cache by OS,
+# architecture and Python version, so matrix entries that differ only in the
+# numpy pins or setuptools share one cache; the few packages they resolve
+# differently are downloaded.
+runs:
+  using: composite
+  steps:
+  - name: Write the file the cache is keyed by
+    # The key used to be the hash of pyproject.toml itself, so every release
+    # changed it: the pull request that bumps the version, and everything
+    # after it until a run on main had saved a new cache, built pybullet from
+    # source again (3 to 6 minutes on Windows).
+    shell: bash
+    run: |
+      versions=$(grep -c '^version = ' pyproject.toml || true)
+      if [ "$versions" != 1 ]; then
+        echo "::error::expected one 'version = ' line in pyproject.toml, found $versions"
+        exit 1
+      fi
+      grep -v '^version = ' pyproject.toml > .uv-cache-key.toml
+  - name: Install uv
+    uses: astral-sh/setup-uv@v10.4.2
+    with:
+      enable-cache: true
+      cache-dependency-glob: .uv-cache-key.toml
+      cache-suffix: ${{ github.job }}
+      # Keeps only the wheels uv built from source (the slow part) and drops
+      # what PyPI serves prebuilt, which keeps each cache small enough for the
+      # repository's 10 GB cache limit.
+      prune-cache: true
+      # Only main (push, cron, dispatch) saves caches; a pull request restores
+      # main's. Caches saved from a PR are scoped to it, and each PR saving its
+      # own set would push the repository past its limit.
+      save-cache: ${{ github.event_name != 'pull_request' }}
