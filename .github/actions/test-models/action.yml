@@ -11,6 +11,15 @@ description: >-
 runs:
   using: composite
   steps:
+  - name: Compute the cache key
+    id: key
+    # From git's blob hashes rather than hashFiles(): the checkout on Windows
+    # has CRLF line endings, which gave it a key, and a cache, of its own.
+    shell: bash
+    run: |
+      blobs=$(git rev-parse HEAD:skrobot/data/__init__.py \
+        HEAD:.github/scripts/fetch_test_models.py)
+      echo "key=test-models-$(echo "$blobs" | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
   - name: Restore the robot models
     id: cache
     uses: actions/cache/restore@v5
@@ -18,7 +27,7 @@ runs:
       # Relative, and the same on every OS: the path is part of what
       # identifies a cache, and one archive serves Linux and Windows.
       path: .test-models
-      key: test-models-${{ hashFiles('skrobot/data/__init__.py', '.github/scripts/fetch_test_models.py') }}
+      key: ${{ steps.key.outputs.key }}
       enableCrossOsArchive: true
   - name: Download the missing robot models
     # Also run after a cache hit, where it only checks the hashes.
@@ -35,5 +44,5 @@ runs:
     continue-on-error: true
     with:
       path: .test-models
-      key: ${{ steps.cache.outputs.cache-primary-key }}
+      key: ${{ steps.key.outputs.key }}
       enableCrossOsArchive: true
