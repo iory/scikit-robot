@@ -17,3 +17,6 @@ MUJOCO_LOG.TXT
 
 # robot models downloaded once for the tests (.github/actions/test-models)
 /.test-models/
+
+# written by .github/actions/setup-uv
+/.uv-cache-key.toml
