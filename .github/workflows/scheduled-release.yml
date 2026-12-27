@@ -13,9 +13,9 @@ name: Scheduled Patch Release
 
 on:
   schedule:
-    # 08:07 in Japan. Not on the hour, when GitHub delays or drops most
-    # scheduled runs.
-    - cron: '7 23 * * *'
+    # 08:00 in Japan. GitHub often starts scheduled runs late, by hours at
+    # times, so this is the earliest time rather than the exact one.
+    - cron: '0 23 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
