@@ -7,6 +7,7 @@ def scale_urdf(input_file, output_file, scale=1.0):
 
     This function scales all geometric and physical properties of a URDF model:
     - Joint origins (xyz positions)
+    - Travel of prismatic joints (limits, soft limits and mimic coefficients)
     - Link inertial origins (xyz positions)
     - Mesh geometries (via scale attribute)
     - Primitive geometries (box, cylinder, sphere dimensions)
@@ -47,6 +48,8 @@ def scale_urdf(input_file, output_file, scale=1.0):
         xyz = joint.get('xyz')
         scaled_xyz = _scale_xyz(xyz, scale)
         joint.set('xyz', scaled_xyz)
+
+    _scale_prismatic_joints(root, scale)
 
     # Scale all link inertial origins
     for inertial_origin in root.findall('.//link/inertial/origin[@xyz]'):
@@ -126,6 +129,49 @@ def scale_urdf(input_file, output_file, scale=1.0):
         pass
 
     tree.write(output_file, encoding='utf-8', xml_declaration=True)
+
+
+def _scale_prismatic_joints(root, scale):
+    """Scale the joint values of prismatic joints, which are lengths.
+
+    Parameters
+    ----------
+    root : xml.etree.ElementTree.Element
+        The ``<robot>`` element, modified in place.
+    scale : float
+        Scale factor to apply
+    """
+    # factor by which the value of each joint changes
+    factors = {
+        joint.get('name'): scale if joint.get('type') == 'prismatic' else 1.0
+        for joint in root.findall('joint')}
+
+    for joint in root.findall('joint'):
+        factor = factors[joint.get('name')]
+        if joint.get('type') == 'prismatic':
+            for tag, names in (
+                    ('limit', ('lower', 'upper')),
+                    ('safety_controller',
+                     ('soft_lower_limit', 'soft_upper_limit'))):
+                element = joint.find(tag)
+                if element is None:
+                    continue
+                for name in names:
+                    value = element.get(name)
+                    if value:
+                        element.set(name, str(float(value) * factor))
+
+        # value = multiplier * value of the mimicked joint + offset
+        mimic = joint.find('mimic')
+        if mimic is None:
+            continue
+        source_factor = factors.get(mimic.get('joint'), 1.0)
+        if factor != source_factor:
+            multiplier = float(mimic.get('multiplier', '1'))
+            mimic.set('multiplier', str(multiplier * factor / source_factor))
+        offset = mimic.get('offset')
+        if offset and factor != 1.0:
+            mimic.set('offset', str(float(offset) * factor))
 
 
 def _scale_xyz(xyz_str, scale):
