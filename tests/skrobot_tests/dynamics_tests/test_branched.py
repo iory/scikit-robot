@@ -217,6 +217,22 @@ class TestBranchedTorqueVector(unittest.TestCase):
                     grad, rtol=1e-3, atol=1e-4,
                     err_msg='{} ({})'.format(name, a2_type))
 
+    def test_default_masses_include_carried_links(self):
+        from skrobot.backend import get_backend
+        from skrobot.dynamics import build_gravity_fn
+        from skrobot.dynamics import extract_dynamics_parameters
+        robot = _robot()
+        robot.lb0.mass = 0.0
+        # la1 carries la2, lc0 carries lc1, and lb0 weighs nothing.
+        links = [robot.lc0, robot.lb0, robot.la1]
+        params = extract_dynamics_parameters(robot, links)
+        np.testing.assert_allclose(params['default_masses'], [1.5, 0.0, 1.3])
+        grad = _central_difference(robot, lambda: _potential_energy(robot))
+        tau = build_gravity_fn(robot, links, backend=get_backend('numpy'))(
+            np.array([link.joint.joint_angle() for link in links]),
+            params['default_masses'], params['default_coms'], GRAVITY)
+        np.testing.assert_allclose(tau, grad[[4, 3, 1]], rtol=1e-3, atol=1e-4)
+
 
 if __name__ == '__main__':
     unittest.main()

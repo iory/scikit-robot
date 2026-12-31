@@ -36,6 +36,7 @@ import numpy as np
 from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
 from skrobot.dynamics.gravity import _build_link_transforms_function
+from skrobot.dynamics.gravity import _lump_carried_links
 
 
 def extract_dynamics_parameters(robot_model, link_list=None):
@@ -56,8 +57,10 @@ def extract_dynamics_parameters(robot_model, link_list=None):
         - joint_axes: (n_joints, 3) rotation axes
         - link_translations: (n_joints, 3) static translations
         - link_rotations: (n_joints, 3, 3) static rotations
-        - default_masses: (n_joints,) default link masses
-        - default_coms: (n_joints, 3) default center of mass positions
+        - default_masses: (n_joints,) mass moving with each link: its own
+          and that of the links it carries that are not in link_list, such
+          as those attached with fixed joints
+        - default_coms: (n_joints, 3) center of that mass in the link frame
         - joint_limits_lower: (n_joints,) lower limits
         - joint_limits_upper: (n_joints,) upper limits
         - base_position: (3,) base position
@@ -76,8 +79,6 @@ def extract_dynamics_parameters(robot_model, link_list=None):
     joint_axes = []
     link_translations = []
     link_rotations = []
-    default_masses = []
-    default_coms = []
     joint_limits_lower = []
     joint_limits_upper = []
 
@@ -105,14 +106,6 @@ def extract_dynamics_parameters(robot_model, link_list=None):
             else:
                 link_rotations.append(np.eye(3, dtype=np.float64))
 
-        # Mass properties
-        mass = getattr(link, 'mass', None) or 0.1  # Default 100g
-        com = getattr(link, 'centroid', None)
-        if com is None:
-            com = np.zeros(3)
-        default_masses.append(float(mass))
-        default_coms.append(np.array(com, dtype=np.float64))
-
         # Joint limits
         min_angle = getattr(joint, 'min_angle', None)
         max_angle = getattr(joint, 'max_angle', None)
@@ -132,13 +125,17 @@ def extract_dynamics_parameters(robot_model, link_list=None):
         base_position = np.zeros(3, dtype=np.float64)
         base_rotation = np.eye(3, dtype=np.float64)
 
+    mass_params = extract_inverse_dynamics_parameters(robot_model, link_list)
+    masses, coms = _lump_carried_links(mass_params)
+    original_to_sorted = mass_params['original_to_sorted']
+
     return {
         'n_joints': n_joints,
         'joint_axes': np.array(joint_axes, dtype=np.float64),
         'link_translations': np.array(link_translations, dtype=np.float64),
         'link_rotations': np.array(link_rotations, dtype=np.float64),
-        'default_masses': np.array(default_masses, dtype=np.float64),
-        'default_coms': np.array(default_coms, dtype=np.float64),
+        'default_masses': masses[original_to_sorted],
+        'default_coms': coms[original_to_sorted],
         'joint_limits_lower': np.array(joint_limits_lower, dtype=np.float64),
         'joint_limits_upper': np.array(joint_limits_upper, dtype=np.float64),
         'base_position': base_position,
@@ -470,7 +467,9 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
           prismatic joints
 
         All in the order of link_list. Only the given masses count: what
-        a link carries through fixed joints has to be included in its mass.
+        a link carries through fixed joints has to be included in its mass,
+        as in default_masses and default_coms of
+        extract_dynamics_parameters().
 
     Examples
     --------
