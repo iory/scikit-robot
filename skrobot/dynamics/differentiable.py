@@ -1116,7 +1116,8 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
     -------
     inverse_dynamics_fn : Callable
         Function with signature:
-        inverse_dynamics_fn(q, qd, qdd, gravity, external_forces, external_moments)
+        inverse_dynamics_fn(q, qd, qdd, gravity, external_forces,
+                            external_moments, base_motion=base_motion)
         -> tau
 
         Parameters:
@@ -1128,6 +1129,9 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
           in the world frame (optional)
         - external_moments: (n_joints, 3) external moments at each link, in
           the world frame (optional)
+        - base_motion: (4, 3) linear velocity, angular velocity, linear
+          acceleration and angular acceleration of the base the chain
+          hangs on, in the world frame (optional, needs qd and qdd)
 
         Returns:
         - tau: (n_joints,) joint torques in N*m
@@ -1295,7 +1299,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
 
         return positions, rotations
 
-    def compute_fk_with_velocity(q, qd, qdd):
+    def compute_fk_with_velocity(q, qd, qdd, base_motion):
         """Compute FK with link velocities and accelerations.
 
         Returns positions, rotations, linear velocities, angular velocities,
@@ -1312,13 +1316,13 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
             parent_idx = parent_indices[i]
 
             if parent_idx < 0:
-                # Parent is base (assumed fixed)
+                # Parent is base
                 parent_pos = base_position
                 parent_rot = base_rotation
-                parent_lin_vel = backend.zeros(3)
-                parent_ang_vel = backend.zeros(3)
-                parent_lin_acc = backend.zeros(3)
-                parent_ang_acc = backend.zeros(3)
+                parent_lin_vel = base_motion[0]
+                parent_ang_vel = base_motion[1]
+                parent_lin_acc = base_motion[2]
+                parent_ang_acc = base_motion[3]
             else:
                 parent_pos = positions[parent_idx]
                 parent_rot = rotations[parent_idx]
@@ -1386,7 +1390,8 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
     def inverse_dynamics_fn(q, qd=None, qdd=None, gravity=None,
                             external_forces=None, external_moments=None,
                             point_forces=None, point_force_link_indices=None,
-                            point_force_local_positions=None):
+                            point_force_local_positions=None,
+                            base_motion=None):
         """Compute inverse dynamics.
 
         For static case (qd=0, qdd=0), computes gravity torques directly.
@@ -1412,6 +1417,10 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
             Index of the link each point force is attached to.
         point_force_local_positions : array, shape (n_points, 3), optional
             Local position of each point force in link frame.
+        base_motion : array, shape (4, 3), optional
+            Linear velocity, angular velocity, linear acceleration and
+            angular acceleration of the base, in the world frame. Only
+            with qd and qdd. Default: a base at rest.
 
         Returns
         -------
@@ -1439,6 +1448,10 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
 
         # Check if dynamic case (has velocities or accelerations)
         is_dynamic = (qd is not None and qdd is not None)
+        if base_motion is None:
+            base_motion = backend.zeros((4, 3))
+        elif not is_dynamic:
+            raise ValueError('base_motion needs qd and qdd.')
 
         if is_dynamic:
             # Reorder velocities and accelerations
@@ -1446,7 +1459,8 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
             qdd_sorted = qdd[sorted_to_original]
             # Dynamic case: use Newton-Euler with velocities and accelerations
             positions, rotations, lin_vels, ang_vels, lin_accs, ang_accs = \
-                compute_fk_with_velocity(q_sorted, qd_sorted, qdd_sorted)
+                compute_fk_with_velocity(
+                    q_sorted, qd_sorted, qdd_sorted, base_motion)
         else:
             # Static case: only need positions and rotations
             positions, rotations = compute_fk(q_sorted)
