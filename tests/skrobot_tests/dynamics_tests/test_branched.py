@@ -201,6 +201,22 @@ class TestBranchedTorqueVector(unittest.TestCase):
         self._check_gravity_builders(
             robot, [j.child_link for j in robot.joint_list], grad)
 
+    def test_build_gravity_fn_is_energy_gradient(self):
+        from skrobot.backend import get_backend
+        from skrobot.dynamics import build_gravity_fn
+        for a2_type in ('prismatic', 'revolute'):
+            robot = _robot(a2_type)
+            links = [j.child_link for j in robot.joint_list]
+            grad = _central_difference(robot, lambda: _potential_energy(robot))
+            masses = np.array([link.mass for link in links])
+            coms = np.array([link.centroid for link in links])
+            for name in ('numpy', 'jax') if HAS_JAX else ('numpy',):
+                fn = build_gravity_fn(robot, links, backend=get_backend(name))
+                np.testing.assert_allclose(
+                    np.asarray(fn(robot.angle_vector(), masses, coms, GRAVITY)),
+                    grad, rtol=1e-3, atol=1e-4,
+                    err_msg='{} ({})'.format(name, a2_type))
+
 
 if __name__ == '__main__':
     unittest.main()

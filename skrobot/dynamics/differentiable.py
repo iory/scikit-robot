@@ -35,6 +35,7 @@ import numpy as np
 
 from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
+from skrobot.dynamics.gravity import _build_link_transforms_function
 
 
 def extract_dynamics_parameters(robot_model, link_list=None):
@@ -465,7 +466,11 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         - gravity: (3,) gravity vector (default: [0, 0, -9.81])
 
         Returns:
-        - tau: (n_joints,) gravity torques in N*m
+        - tau: (n_joints,) gravity torques in N*m, or forces in N for
+          prismatic joints
+
+        All in the order of link_list. Only the given masses count: what
+        a link carries through fixed joints has to be included in its mass.
 
     Examples
     --------
@@ -485,20 +490,10 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
-    # Extract parameters
-    params = extract_dynamics_parameters(robot_model, link_list)
-
-    # Convert to backend arrays (these become traced constants)
-    joint_axes = backend.array(params['joint_axes'])
-    link_translations = backend.array(params['link_translations'])
-    link_rotations = backend.array(params['link_rotations'])
-    base_position = backend.array(params['base_position'])
-    base_rotation = backend.array(params['base_rotation'])
-    n_joints = params['n_joints']
-
-    def rodrigues_rotation(axis, angle):
-        """Rodrigues' rotation formula: axis-angle -> rotation matrix."""
-        return _rodrigues_rotation(backend, axis, angle)
+    params = extract_inverse_dynamics_parameters(
+        robot_model, link_list, include_all_mass_links=False)
+    sorted_to_original = params['sorted_to_original']
+    compute_link_transforms = _build_link_transforms_function(params, backend)
 
     def potential_energy(q, masses, coms, gravity):
         """Compute gravitational potential energy.
@@ -524,19 +519,10 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         U : float
             Total potential energy in Joules.
         """
-        pos = base_position
-        rot = base_rotation
+        positions, rotations = compute_link_transforms(q)
         total_energy = 0.0
 
-        for i in range(n_joints):
-            # Apply static transform
-            pos = pos + rot @ link_translations[i]
-            rot = rot @ link_rotations[i]
-
-            # Apply joint rotation
-            joint_rot = rodrigues_rotation(joint_axes[i], q[i])
-            rot = rot @ joint_rot
-
+        for pos, rot, i in zip(positions, rotations, sorted_to_original):
             # COM position in world frame
             com_world = rot @ coms[i] + pos
 
