@@ -120,14 +120,113 @@ def compute_gravity_torque(
     return torques
 
 
+def _lump_carried_links(params):
+    """Add the links each chain link carries rigidly to its mass and CoM.
+
+    Links outside the chain (fixed joints, joints that are not listed) hang
+    on their closest ancestor in the chain, in the pose they have now.
+
+    Parameters
+    ----------
+    params : dict
+        Parameters from extract_inverse_dynamics_parameters().
+
+    Returns
+    -------
+    masses : np.ndarray, shape (n_joints,)
+        Mass moving with each chain link.
+    coms : np.ndarray, shape (n_joints, 3)
+        Center of that mass in the frame of the chain link.
+    """
+    masses = np.array(params['link_masses'], dtype=np.float64)
+    moments = masses[:, None] * np.asarray(params['link_coms'])
+    chain_link_names = params['chain_link_names']
+
+    for k, link in enumerate(params['all_mass_links']):
+        if link.name in chain_link_names:
+            continue
+        carrier = link.parent
+        while carrier is not None and carrier.name not in chain_link_names:
+            carrier = carrier.parent
+        if carrier is None:
+            # No joint of the chain moves this link.
+            continue
+        com_world = (link.worldrot() @ params['all_mass_link_coms'][k]
+                     + link.worldpos())
+        com = carrier.worldrot().T @ (com_world - carrier.worldpos())
+        mass = params['all_mass_link_masses'][k]
+        idx = chain_link_names.index(carrier.name)
+        masses[idx] += mass
+        moments[idx] += mass * com
+
+    coms = np.zeros_like(moments)
+    has_mass = masses > 0
+    coms[has_mass] = moments[has_mass] / masses[has_mass, None]
+    return masses, coms
+
+
+def _build_link_transforms_function(params, backend):
+    """Build the forward kinematics of the links in params.
+
+    Parameters
+    ----------
+    params : dict
+        Parameters from extract_inverse_dynamics_parameters().
+    backend : DifferentiableBackend
+        Backend to use.
+
+    Returns
+    -------
+    compute_link_transforms : Callable
+        joint_angles -> (positions, rotations), two lists in the order of
+        params. joint_angles is in the order of the link_list that params
+        were extracted for.
+    """
+    joint_axes = backend.array(params['joint_axes'])
+    link_translations = backend.array(params['link_translations'])
+    link_rotations = backend.array(params['link_rotations'])
+    base_position = backend.array(params['base_position'])
+    base_rotation = backend.array(params['base_rotation'])
+    joint_types = params['joint_types']
+    ref_angles = params['ref_angles']
+    parent_indices = params['parent_indices']
+    sorted_to_original = params['sorted_to_original']
+
+    def compute_link_transforms(joint_angles):
+        positions = []
+        rotations = []
+        # Parents come before their children in params.
+        for i, parent_idx in enumerate(parent_indices):
+            if parent_idx < 0:
+                parent_pos, parent_rot = base_position, base_rotation
+            else:
+                parent_pos = positions[parent_idx]
+                parent_rot = rotations[parent_idx]
+            pos = parent_pos + parent_rot @ link_translations[i]
+            rot = parent_rot @ link_rotations[i]
+
+            # The static transforms were taken at the reference angles.
+            delta = joint_angles[sorted_to_original[i]] - ref_angles[i]
+            if joint_types[i] == 'prismatic':
+                pos = pos + rot @ joint_axes[i] * delta
+            else:
+                rot = rot @ _rodrigues_rotation(backend, joint_axes[i], delta)
+            positions.append(pos)
+            rotations.append(rot)
+        return positions, rotations
+
+    return compute_link_transforms
+
+
 def build_gravity_torque_function(params, backend=None):
     """Build gravity torque function with autodiff support.
 
     Parameters
     ----------
     params : dict
-        Kinematic parameters from extract_kinematic_parameters().
-        Must include link_masses and link_coms.
+        Parameters from extract_inverse_dynamics_parameters(). Links that
+        are not in its link_list count as fixed to the link that carries
+        them, in the pose they have when this function is called.
     backend : DifferentiableBackend, optional
         Backend to use. If None, uses JAX if available, else NumPy.
 
@@ -139,9 +238,9 @@ def build_gravity_torque_function(params, backend=None):
 
     Examples
     --------
-    >>> from skrobot.kinematics import extract_kinematic_parameters
     >>> from skrobot.dynamics import build_gravity_torque_function
-    >>> params = extract_kinematic_parameters(robot)
+    >>> from skrobot.dynamics import extract_inverse_dynamics_parameters
+    >>> params = extract_inverse_dynamics_parameters(robot)
     >>> gravity_fn = build_gravity_torque_function(params)
     >>> q = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
     >>> g = np.array([0.0, 0.0, -9.81])
@@ -153,36 +252,15 @@ def build_gravity_torque_function(params, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
-    # Extract parameters
+    masses, coms = _lump_carried_links(params)
+    link_masses = backend.array(masses)
+    link_coms = backend.array(coms)
     joint_axes = backend.array(params['joint_axes'])
-    link_translations = backend.array(params['link_translations'])
-    link_rotations = backend.array(params['link_rotations'])
-    link_masses = backend.array(params['link_masses'])
-    link_coms = backend.array(params['link_coms'])
-    base_position = backend.array(params['base_position'])
-    base_rotation = backend.array(params['base_rotation'])
+    joint_types = params['joint_types']
+    descendant_matrix = params['descendant_matrix']
+    original_to_sorted = params['original_to_sorted']
     n_joints = params['n_joints']
-
-    def rodrigues_rotation(axis, angle):
-        """Rodrigues' rotation formula."""
-        return _rodrigues_rotation(backend, axis, angle)
-
-    def compute_link_transforms(joint_angles):
-        """Compute transformation matrices for all links."""
-        positions = []
-        rotations = []
-        pos = base_position
-        rot = base_rotation
-
-        for i in range(n_joints):
-            pos = pos + rot @ link_translations[i]
-            rot = rot @ link_rotations[i]
-            joint_rot = rodrigues_rotation(joint_axes[i], joint_angles[i])
-            rot = rot @ joint_rot
-            positions.append(pos)
-            rotations.append(rot)
-
-        return backend.stack(positions), backend.stack(rotations)
+    compute_link_transforms = _build_link_transforms_function(params, backend)
 
     def gravity_torque_fn(joint_angles, gravity=None):
         """Compute gravity torque at each joint.
@@ -197,48 +275,33 @@ def build_gravity_torque_function(params, backend=None):
         Returns
         -------
         torques : array, shape (n_joints,)
-            Torque each joint must exert to hold the pose against
-            gravity, dU/dq.
+            Torque [N*m], or force [N] for a prismatic joint, each joint
+            must exert to hold the pose against gravity, dU/dq.
         """
         if gravity is None:
             gravity = backend.array([0.0, 0.0, -9.81])
 
         positions, rotations = compute_link_transforms(joint_angles)
 
-        torques = backend.zeros(n_joints)
-
+        torques = []
         for i in range(n_joints):
-            joint_pos = positions[i]
-            joint_rot = rotations[i]
-            joint_axis_world = joint_rot @ joint_axes[i]
+            joint_axis_world = rotations[i] @ joint_axes[i]
 
             total_torque = 0.0
-
-            for j in range(i, n_joints):
-                # COM in world frame
-                com_local = link_coms[j]
-                com_world = rotations[j] @ com_local + positions[j]
-
-                # Moment arm
-                r = com_world - joint_pos
-
-                # Gravity force
+            # Only the links below the joint
+            for j in np.flatnonzero(descendant_matrix[i]):
                 F_gravity = link_masses[j] * gravity
+                if joint_types[i] == 'prismatic':
+                    load = F_gravity
+                else:
+                    com_world = rotations[j] @ link_coms[j] + positions[j]
+                    load = backend.cross(com_world - positions[i], F_gravity)
+                # Gravity's load on the axis; holding takes the opposite.
+                total_torque = total_torque - backend.dot(
+                    load, joint_axis_world)
+            torques.append(total_torque)
 
-                # Torque contribution
-                torque_vec = backend.cross(r, F_gravity)
-                # Gravity's moment about the axis; holding takes the opposite.
-                total_torque = total_torque - backend.dot(torque_vec, joint_axis_world)
-
-            # Update torques array
-            if hasattr(torques, 'at'):
-                # JAX-style immutable array
-                torques = torques.at[i].set(total_torque)
-            else:
-                # NumPy-style mutable array
-                torques[i] = total_torque
-
-        return torques
+        return backend.stack([torques[i] for i in original_to_sorted])
 
     # Apply JIT if backend supports it
     if backend.supports_jit:
@@ -258,7 +321,9 @@ def build_potential_energy_function(params, backend=None):
     Parameters
     ----------
     params : dict
-        Kinematic parameters from extract_kinematic_parameters().
+        Parameters from extract_inverse_dynamics_parameters(), used as in
+        build_gravity_torque_function(). Links that no joint of its
+        link_list moves are left out; they only add a constant.
     backend : DifferentiableBackend, optional
         Backend to use. If None, uses JAX if available, else NumPy.
 
@@ -283,18 +348,11 @@ def build_potential_energy_function(params, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
-    joint_axes = backend.array(params['joint_axes'])
-    link_translations = backend.array(params['link_translations'])
-    link_rotations = backend.array(params['link_rotations'])
-    link_masses = backend.array(params['link_masses'])
-    link_coms = backend.array(params['link_coms'])
-    base_position = backend.array(params['base_position'])
-    base_rotation = backend.array(params['base_rotation'])
+    masses, coms = _lump_carried_links(params)
+    link_masses = backend.array(masses)
+    link_coms = backend.array(coms)
     n_joints = params['n_joints']
-
-    def rodrigues_rotation(axis, angle):
-        """Rodrigues' rotation formula."""
-        return _rodrigues_rotation(backend, axis, angle)
+    compute_link_transforms = _build_link_transforms_function(params, backend)
 
     def potential_energy_fn(joint_angles, gravity=None):
         """Compute gravitational potential energy.
@@ -316,18 +374,12 @@ def build_potential_energy_function(params, backend=None):
         if gravity is None:
             gravity = backend.array([0.0, 0.0, -9.81])
 
-        pos = base_position
-        rot = base_rotation
+        positions, rotations = compute_link_transforms(joint_angles)
         total_energy = 0.0
 
         for i in range(n_joints):
-            pos = pos + rot @ link_translations[i]
-            rot = rot @ link_rotations[i]
-            joint_rot = rodrigues_rotation(joint_axes[i], joint_angles[i])
-            rot = rot @ joint_rot
-
             # COM in world frame
-            com_world = rot @ link_coms[i] + pos
+            com_world = rotations[i] @ link_coms[i] + positions[i]
 
             # Potential energy contribution: U = -m * g^T * h
             # (negative because gravity points down)

@@ -150,6 +150,44 @@ class TestBranchedTorqueVector(unittest.TestCase):
                     rtol=1e-3, atol=1e-4,
                     err_msg='{} ({})'.format(build.__name__, a2_type))
 
+    def _check_gravity_builders(self, robot, link_list, grad):
+        """Compare the gravity module's builders with the energy gradient."""
+        from skrobot.backend import get_backend
+        from skrobot.dynamics import build_gravity_torque_function
+        from skrobot.dynamics import build_potential_energy_function
+        from skrobot.dynamics import extract_inverse_dynamics_parameters
+        params = extract_inverse_dynamics_parameters(robot, link_list)
+        q = np.array([link.joint.joint_angle() for link in link_list])
+        for name in ('numpy', 'jax') if HAS_JAX else ('numpy',):
+            backend = get_backend(name)
+            torque_fn = build_gravity_torque_function(params, backend)
+            energy_fn = build_potential_energy_function(params, backend)
+            for tau in (torque_fn(q, GRAVITY),
+                        backend.gradient(energy_fn)(q, GRAVITY)):
+                # JAX runs in float32 unless x64 is enabled.
+                np.testing.assert_allclose(
+                    np.asarray(tau), grad, rtol=1e-3, atol=1e-4,
+                    err_msg=name)
+
+    def test_gravity_builders_are_energy_gradient(self):
+        for a2_type in ('prismatic', 'revolute'):
+            robot = _robot(a2_type)
+            grad = _central_difference(robot, lambda: _potential_energy(robot))
+            links = [j.child_link for j in robot.joint_list]
+            self._check_gravity_builders(robot, links, grad)
+            # A joint feels the links it carries, listed or not.
+            self._check_gravity_builders(
+                robot, [robot.lc0, robot.la1], grad[[4, 1]])
+
+    def test_gravity_builders_with_limits_that_exclude_zero(self):
+        from skrobot.models.urdf import RobotModelFromURDF
+        robot = RobotModelFromURDF(urdf=_branched_urdf().replace(
+            'lower="-2"', 'lower="0.2"'))
+        robot.angle_vector(np.array([0.3, 0.5, 0.4, 0.4, 0.7, 0.6]))
+        grad = _central_difference(robot, lambda: _potential_energy(robot))
+        self._check_gravity_builders(
+            robot, [j.child_link for j in robot.joint_list], grad)
+
 
 if __name__ == '__main__':
     unittest.main()
