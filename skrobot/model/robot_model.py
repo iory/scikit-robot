@@ -5786,6 +5786,29 @@ class RobotModel(CascadedLink):
         diff = target[selected_axes] - cur_cog[selected_axes]
         return float(cog_gain) * diff
 
+    @staticmethod
+    def _inverse_dynamics_base(link_list):
+        """Return the coordinates that carry the topmost link of link_list.
+
+        Parameters
+        ----------
+        link_list : list of Link
+            Links that carry a joint.
+
+        Returns
+        -------
+        base : Coordinates or None
+            None when the topmost link has no parent.
+        """
+        link_ids = set(id(link) for link in link_list)
+        base = None
+        current = link_list[0]
+        while current is not None:
+            if id(current) in link_ids:
+                base = current.parent
+            current = current.parent
+        return base
+
     def _get_cached_inverse_dynamics_fn(self, link_list=None, backend='numpy'):
         """Get or create cached differentiable inverse dynamics function.
 
@@ -5823,6 +5846,14 @@ class RobotModel(CascadedLink):
                     None if value is None
                     else np.asarray(value, dtype=np.float64).tobytes()
                     for value in (link.centroid, link.inertia_tensor)))
+        # Links outside link_list are fixed, in the pose they have now, to the
+        # link that carries them, so their joints must not have moved since.
+        link_ids = set(id(link) for link in link_list)
+        for link in self.link_list:
+            if (id(link) not in link_ids and link.joint is not None
+                    and link.joint.is_movable):
+                mass_list.append((link.name, np.asarray(
+                    link.joint.joint_angle(), dtype=np.float64).tobytes()))
         mass_hash = hash(tuple(mass_list))
 
         # Get backend name for caching
@@ -5859,13 +5890,7 @@ class RobotModel(CascadedLink):
         # The built function has the pose of the base baked in. Turning the
         # base is the same as turning everything given in the world frame the
         # other way, which spares building (and compiling) it again.
-        link_ids = set(id(link) for link in link_list)
-        base = None
-        current = link_list[0]
-        while current is not None:
-            if id(current) in link_ids:
-                base = current.parent
-            current = current.parent
+        base = self._inverse_dynamics_base(link_list)
         built_rot = None if base is None else base.worldrot().copy()
 
         def id_fn(q, gravity, external_forces=None, point_forces=None,

@@ -72,6 +72,22 @@ class TestInverseDynamicsCache(unittest.TestCase):
         robot.la0.inertia_tensor = 10 * np.eye(3)
         self.assertGreater(np.abs(accelerate() - before).max(), 1.0)
 
+    def test_links_outside_the_joint_list_are_followed(self):
+        from skrobot.model import RobotModel
+        from .test_branched import _branched_urdf
+        # a2 is left out of the joint list, but still turns with a0.
+        urdf = _branched_urdf('revolute').replace(
+            '<parent link="la1"/>', '<mimic joint="a0"/><parent link="la1"/>')
+        robot = RobotModel.from_urdf(urdf, include_mimic_joints=False)
+        self.assertEqual(len(robot.joint_list), 5)
+        for angle in (0.0, 0.8):
+            robot.angle_vector(np.full(5, angle))
+            self.assertAlmostEqual(robot.la2.joint.joint_angle(), angle)
+            tau = robot.torque_vector(gravity=GRAVITY)
+            robot._cached_inverse_dynamics_fns = {}
+            np.testing.assert_allclose(
+                robot.torque_vector(gravity=GRAVITY), tau, atol=1e-9)
+
 
 if __name__ == '__main__':
     unittest.main()
