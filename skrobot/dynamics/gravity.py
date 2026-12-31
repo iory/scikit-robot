@@ -11,10 +11,27 @@ where U(q) = sum_i(m_i * g^T * p_i(q)) is the potential energy.
 Supports both NumPy and JAX backends for automatic differentiation.
 """
 
+import warnings
+
 import numpy as np
 
 from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
+
+
+def _warn_if_massless(params):
+    """Warn when none of the links has mass, so that gravity does nothing.
+
+    Parameters
+    ----------
+    params : dict
+        Parameters from extract_inverse_dynamics_parameters().
+    """
+    if not params['all_mass_links'] and not np.any(params['link_masses']):
+        warnings.warn(
+            'None of the links has mass, so gravity and inertia add nothing '
+            'to the joint torques. Does the URDF have <inertial> elements?',
+            RuntimeWarning, stacklevel=3)
 
 
 def _is_carried_by(link, ancestor):
@@ -269,6 +286,7 @@ def build_gravity_torque_function(params, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
+    _warn_if_massless(params)
     masses, coms = _lump_carried_links(params)
     link_masses = backend.array(masses)
     link_coms = backend.array(coms)
@@ -365,6 +383,7 @@ def build_potential_energy_function(params, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
+    _warn_if_massless(params)
     masses, coms = _lump_carried_links(params)
     link_masses = backend.array(masses)
     link_coms = backend.array(coms)

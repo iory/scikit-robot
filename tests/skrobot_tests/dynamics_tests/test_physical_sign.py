@@ -7,6 +7,7 @@ rotation about +y, so holding the arm horizontal takes tau = -m g l = -5 N m
 """
 
 import unittest
+import warnings
 
 import numpy as np
 
@@ -150,6 +151,47 @@ class TestMasslessLinks(unittest.TestCase):
         robot.link_list[1].mass = 0.0
         np.testing.assert_allclose(robot.torque_vector(gravity=GRAVITY), [0.0],
                                    atol=1e-12)
+
+
+class TestMasslessRobot(unittest.TestCase):
+
+    def _massless(self):
+        robot = _pendulum()
+        robot.link_list[1].mass = 0.0
+        return robot
+
+    def _builders(self):
+        from skrobot import dynamics
+        from skrobot.backend import get_backend
+        backend = get_backend('numpy')
+        builders = [
+            lambda robot: dynamics.build_inverse_dynamics_fn(
+                robot, backend=backend),
+            lambda robot: dynamics.build_gravity_torque_function(
+                dynamics.extract_inverse_dynamics_parameters(robot),
+                backend=backend),
+            lambda robot: robot.torque_vector(),
+            lambda robot: robot.centroid()]
+        if HAS_JAX:
+            from skrobot.dynamics import differentiable
+            builders += [
+                differentiable.build_optimized_gravity_torque_fn,
+                differentiable.build_gravity_torque_fn_vectorized,
+                differentiable.build_rnea_gravity_fn,
+                differentiable.build_rnea_serial_gravity_fn]
+        return builders
+
+    def test_warns(self):
+        for i, build in enumerate(self._builders()):
+            with self.subTest(i=i):
+                with self.assertWarnsRegex(RuntimeWarning, 'has mass'):
+                    build(self._massless())
+
+    def test_a_robot_with_mass_does_not_warn(self):
+        for i, build in enumerate(self._builders()):
+            with self.subTest(i=i), warnings.catch_warnings():
+                warnings.simplefilter('error', RuntimeWarning)
+                build(_pendulum())
 
 
 if __name__ == '__main__':

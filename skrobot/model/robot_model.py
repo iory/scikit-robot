@@ -5463,6 +5463,10 @@ class RobotModel(CascadedLink):
         if total_mass > 0:
             total_centroid = total_moment / total_mass
         else:
+            warnings.warn(
+                'None of the links has mass, so the centroid is undefined and '
+                'set to the origin. Does the URDF have <inertial> elements?',
+                RuntimeWarning, stacklevel=2)
             total_centroid = np.zeros(3)
 
         # Calculate inertia tensor about total centroid
