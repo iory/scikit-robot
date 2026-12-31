@@ -161,23 +161,19 @@ Computes SHA-256 hashes including:
 - All referenced mesh files
 - All texture files
 
-**Hash-based URI Scheme**
+The hash changes when the URDF or any file it refers to changes, not when
+the files are moved:
 
 .. code-block:: python
 
-   from skrobot.models import RobotModel
+   from skrobot.urdf.hash import get_urdf_hash
 
-   # Load model by hash (auto-downloads if needed)
-   robot = RobotModel.from_urdf_file(
-       "hash://sha256:abc123..."
-   )
+   model_hash = get_urdf_hash('robot.urdf')
 
 **Benefits**
 
 - Reliable model identity
-- Automatic distribution
 - Version management
-- Simulation-to-hardware transfer
 
 5. Visualization
 ----------------
@@ -262,7 +258,7 @@ Connects scikit-robot to real robots via ROS:
 
 .. code-block:: python
 
-   from skrobot.interfaces.ros import ROSRobotInterfaceBase
+   from skrobot.interfaces.ros.base import ROSRobotInterfaceBase
 
    class MyRobotInterface(ROSRobotInterfaceBase):
        def __init__(self, *args, **kwargs):
