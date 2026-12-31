@@ -135,6 +135,16 @@ class TestMasslessLinks(unittest.TestCase):
         np.testing.assert_allclose(robot.torque_vector(gravity=GRAVITY), [HOLD, 0.0],
                                    atol=1e-12)
 
+    def test_zeroed_mass_has_no_inertia(self):
+        from skrobot.backend import get_backend
+        from skrobot.dynamics import build_inverse_dynamics_fn
+        robot = _pendulum()
+        robot.link_list[1].mass = 0.0
+        robot.link_list[1].inertia_tensor = np.eye(3)
+        fn = build_inverse_dynamics_fn(robot, backend=get_backend('numpy'))
+        tau = fn(np.zeros(1), qd=np.ones(1), qdd=np.ones(1), gravity=GRAVITY)
+        np.testing.assert_allclose(tau, [0.0], atol=1e-12)
+
     def test_zeroed_mass_weighs_nothing(self):
         robot = _pendulum()
         robot.link_list[1].mass = 0.0

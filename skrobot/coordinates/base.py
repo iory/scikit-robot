@@ -48,7 +48,7 @@ def transform_coords(c1, c2, out=None):
     Examples
     --------
     >>> from skrobot.coordinates import Coordinates
-    >>> from skrobot.coordinates import transform_coords
+    >>> from skrobot.coordinates.base import transform_coords
     >>> from numpy import pi
     >>> c1 = Coordinates()
     >>> c2 = Coordinates()
