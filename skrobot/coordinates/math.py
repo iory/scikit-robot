@@ -1868,8 +1868,9 @@ def quaternion2rpy(q):
 
     Returns
     -------
-    rpy : numpy.ndarray
-        Array of yaw-pitch-roll angles, in radian.
+    rpy : tuple(numpy.ndarray, numpy.ndarray)
+        Two arrays of yaw-pitch-roll angles, in radian, that describe the
+        same rotation.
 
     Examples
     --------
@@ -1885,7 +1886,11 @@ def quaternion2rpy(q):
     # (pitch = +/- pi/2), where extracting the angles straight from the
     # quaternion degenerates into atan2(0, 0).
     rpy = matrix2ypr(quaternion2matrix(q, normalize=True))
-    return rpy, np.pi - rpy
+    # The other solution turns yaw and roll by half a turn and mirrors the
+    # pitch, as in rpy_angle.
+    yaw, pitch, roll = rpy[..., 0], rpy[..., 1], rpy[..., 2]
+    other_roll = np.where(roll > 0, roll - np.pi, roll + np.pi)
+    return rpy, np.stack([yaw + np.pi, np.pi - pitch, other_roll], axis=-1)
 
 
 def rpy2quaternion(rpy):
