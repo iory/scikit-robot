@@ -5801,6 +5801,8 @@ class RobotModel(CascadedLink):
         -------
         id_fn : callable
             Function that takes (q, gravity) and returns joint torques.
+            Gravity and external forces are in the world frame, for the
+            pose the robot has when it is called.
         """
         from skrobot.backend import get_backend
         from skrobot.dynamics import build_inverse_dynamics_fn
@@ -5817,7 +5819,10 @@ class RobotModel(CascadedLink):
         for link in self.link_list:
             mass = getattr(link, 'mass', None)
             if mass is not None:
-                mass_list.append((link.name, mass))
+                mass_list.append((link.name, mass) + tuple(
+                    None if value is None
+                    else np.asarray(value, dtype=np.float64).tobytes()
+                    for value in (link.centroid, link.inertia_tensor)))
         mass_hash = hash(tuple(mass_list))
 
         # Get backend name for caching
@@ -5846,10 +5851,35 @@ class RobotModel(CascadedLink):
         if isinstance(backend, str):
             backend = get_backend(backend)
 
-        id_fn = build_inverse_dynamics_fn(
+        built_fn = build_inverse_dynamics_fn(
             self, link_list=link_list, backend=backend,
             include_all_mass_links=True
         )
+
+        # The built function has the pose of the base baked in. Turning the
+        # base is the same as turning everything given in the world frame the
+        # other way, which spares building (and compiling) it again.
+        link_ids = set(id(link) for link in link_list)
+        base = None
+        current = link_list[0]
+        while current is not None:
+            if id(current) in link_ids:
+                base = current.parent
+            current = current.parent
+        built_rot = None if base is None else base.worldrot().copy()
+
+        def id_fn(q, gravity, external_forces=None, point_forces=None,
+                  **kwargs):
+            if base is not None:
+                to_built = base.worldrot() @ built_rot.T
+                gravity = np.asarray(gravity) @ to_built
+                if external_forces is not None:
+                    external_forces = external_forces @ to_built
+                if point_forces is not None:
+                    point_forces = point_forces @ to_built
+            return built_fn(q, gravity=gravity,
+                            external_forces=external_forces,
+                            point_forces=point_forces, **kwargs)
 
         # Cache it
         self._cached_inverse_dynamics_fns[backend_name] = id_fn
