@@ -75,4 +75,7 @@ def skew_symmetric(backend, v):
     K : array, shape (3, 3) or (..., 3, 3)
         Skew-symmetric matrix, or one per vector.
     """
-    return (_CROSS @ v[..., None, :, None])[..., 0]
+    # Hand out a copy: JAX (seen in 0.10 to 0.12) reuses the float32 buffer it
+    # made of an array while tracing in 32 bits, and fails when the same array
+    # object comes back after jax_enable_x64 was turned on.
+    return (_CROSS.copy() @ v[..., None, :, None])[..., 0]

@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 
 from skrobot.coordinates import Coordinates
+from skrobot.pycompat import HAS_JAX
 
 
 class TestBackendKinematics(unittest.TestCase):
@@ -288,3 +289,25 @@ class TestJaxBackendPrecision(unittest.TestCase):
         if got is None:
             self.skipTest('JAX not available')
         self.assertEqual(got, 'True')
+
+    @unittest.skipUnless(HAS_JAX, 'JAX not available')
+    def test_rotations_survive_a_later_switch_to_x64(self):
+        """Tracing in 32 bits must not break the 64-bit calls that follow."""
+        import subprocess
+        import sys
+        code = (
+            'import jax\n'
+            'import jax.numpy as jnp\n'
+            'from skrobot.backend import get_backend\n'
+            'from skrobot.backend import skew_symmetric\n'
+            # JAX drops what it cached once the traced function is gone.
+            'traced = jax.jit(lambda v: skew_symmetric(jnp, v))\n'
+            'traced(jnp.ones(3))\n'
+            "backend = get_backend('jax')\n"
+            'K = skew_symmetric(backend, backend.array([1.0, 2.0, 3.0]))\n'
+            'assert K.dtype == jnp.float64, K.dtype\n'
+            'assert K.tolist() == [[0, -3, 2], [3, 0, -1], [-2, 1, 0]], K\n')
+        result = subprocess.run(
+            [sys.executable, '-c', code],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.assertEqual(result.returncode, 0, result.stdout.decode())
