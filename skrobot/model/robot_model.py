@@ -28,6 +28,7 @@ from skrobot.coordinates.math import jacobian_inverse
 from skrobot.coordinates.math import matrix2ypr
 from skrobot.coordinates.math import normalize_mask
 from skrobot.coordinates.math import quaternion2matrix
+from skrobot.coordinates.math import rotation_matrix_to_axis_angle_vector
 from skrobot.coordinates.math import rpy2quaternion
 from skrobot.coordinates.math import select_by_mask
 from skrobot.coordinates.math import skew_symmetric_matrix
@@ -5899,9 +5900,12 @@ class RobotModel(CascadedLink):
         built_rot = None if base is None else base.worldrot().copy()
 
         def id_fn(q, gravity, external_forces=None, external_moments=None,
-                  point_forces=None, **kwargs):
+                  point_forces=None, base_rot=None, base_motion=None,
+                  **kwargs):
             if base is not None:
-                to_built = base.worldrot() @ built_rot.T
+                if base_rot is None:
+                    base_rot = base.worldrot()
+                to_built = base_rot @ built_rot.T
                 gravity = np.asarray(gravity) @ to_built
                 if external_forces is not None:
                     external_forces = external_forces @ to_built
@@ -5909,10 +5913,13 @@ class RobotModel(CascadedLink):
                     external_moments = external_moments @ to_built
                 if point_forces is not None:
                     point_forces = point_forces @ to_built
+                if base_motion is not None:
+                    base_motion = base_motion @ to_built
             return built_fn(q, gravity=gravity,
                             external_forces=external_forces,
                             external_moments=external_moments,
-                            point_forces=point_forces, **kwargs)
+                            point_forces=point_forces,
+                            base_motion=base_motion, **kwargs)
 
         # Cache it
         self._cached_inverse_dynamics_fns[backend_name] = id_fn
@@ -5968,6 +5975,62 @@ class RobotModel(CascadedLink):
                      point_force_link_indices=point_force_link_indices,
                      point_force_local_positions=point_force_local_positions)
 
+    def _base_motion(self, root_coords_prev, root_coords, root_coords_next,
+                     dt):
+        """Compute how the base of the inverse dynamics moves.
+
+        Parameters
+        ----------
+        root_coords_prev, root_coords, root_coords_next : coordinates or None
+            Root link coordinates, dt apart. None for root_coords means the
+            current ones.
+        dt : float
+            Time step [s].
+
+        Returns
+        -------
+        base_rot : np.ndarray, shape (3, 3)
+            Orientation of the base.
+        base_motion : np.ndarray, shape (4, 3)
+            Linear velocity, angular velocity, linear acceleration and
+            angular acceleration of the base in the world frame.
+        """
+        root = self._find_fullbody_root_link()
+        base = self._inverse_dynamics_base(
+            [j.child_link for j in self.joint_list if j is not None])
+        if base is None:
+            raise ValueError(
+                'root_coords needs a root link that carries the joints.')
+        # The base is fixed to the root link.
+        local_pos = root.worldrot().T @ (base.worldpos() - root.worldpos())
+        local_rot = root.worldrot().T @ base.worldrot()
+
+        def base_pose(coords):
+            if coords is None:
+                return None
+            return (coords.worldpos() + coords.worldrot() @ local_pos,
+                    coords.worldrot() @ local_rot)
+
+        def displacement(start, end):
+            """Translation and rotation vector from start to end."""
+            return np.array([
+                end[0] - start[0],
+                rotation_matrix_to_axis_angle_vector(end[1] @ start[1].T)])
+
+        current = base_pose(root if root_coords is None else root_coords)
+        steps = []
+        if root_coords_prev is not None:
+            steps.append(displacement(base_pose(root_coords_prev), current))
+        if root_coords_next is not None:
+            steps.append(displacement(current, base_pose(root_coords_next)))
+        velocity = np.zeros((2, 3))
+        acceleration = np.zeros((2, 3))
+        if steps:
+            velocity = sum(steps) / (len(steps) * dt)
+        if len(steps) == 2:
+            acceleration = (steps[1] - steps[0]) / dt ** 2
+        return current[1], np.concatenate([velocity, acceleration])
+
     def torque_vector(self, force_list=None, moment_list=None, target_coords=None,
                       calc_statics_p=True, dt=0.005, av=None, av_prev=None, av_next=None,
                       root_coords=None, root_coords_prev=None, root_coords_next=None,
@@ -6003,7 +6066,9 @@ class RobotModel(CascadedLink):
         root_coords_prev : coordinates, optional
             Previous root link coordinates. For dynamics computation.
         root_coords_next : coordinates, optional
-            Next root link coordinates. For dynamics computation.
+            Next root link coordinates. For dynamics computation. As for
+            the joints, the acceleration needs both the previous and the
+            next ones.
         gravity : np.ndarray, optional
             Gravity vector [m/s^2]. Defaults to [0, 0, -9.81].
         backend : str, optional
@@ -6070,7 +6135,19 @@ class RobotModel(CascadedLink):
             if av_prev is not None or av_next is not None:
                 qd, qdd = preprocess_velocities(av_prev, av, av_next, dt)
 
+        base_rot, base_motion = None, None
+        moving_base = not calc_statics_p and (
+            root_coords_prev is not None or root_coords_next is not None)
+        if root_coords is not None or moving_base:
+            base_rot, base_motion = self._base_motion(
+                root_coords_prev, root_coords, root_coords_next, dt)
+        if not moving_base:
+            base_motion = None
+        elif qd is None:
+            qd, qdd = np.zeros(len(av)), np.zeros(len(av))
+
         return id_fn(av, qd=qd, qdd=qdd, gravity=gravity,
+                     base_rot=base_rot, base_motion=base_motion,
                      external_forces=external_forces,
                      external_moments=external_moments,
                      point_forces=point_forces,
