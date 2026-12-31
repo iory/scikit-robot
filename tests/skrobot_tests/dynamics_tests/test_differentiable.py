@@ -78,12 +78,18 @@ class TestExtractRobotCentroidParams(unittest.TestCase):
         rarm_links = list(fetch.rarm.link_list)
         params = extract_robot_centroid_params(fetch, link_lists=rarm_links)
 
-        chain_link_ids = {id(link) for link in rarm_links
-                          if getattr(link, 'mass', 0.0) > 0}
+        chain_links = [link for link in rarm_links
+                       if getattr(link, 'mass', 0.0) > 0]
+        carried_links = [fetch.gripper_link, fetch.r_gripper_finger_link,
+                         fetch.l_gripper_finger_link]
         chain_indices = params['chain_data'][0]['link_indices']
 
         self.assertEqual(params['n_chains'], 1)
-        self.assertEqual(chain_indices.shape[0], len(chain_link_ids))
+        self.assertEqual(chain_indices.shape[0],
+                         len(chain_links) + len(carried_links))
+        self.assertAlmostEqual(
+            float(params['chain_data'][0]['masses'].sum()),
+            sum(link.mass for link in chain_links + carried_links), places=8)
 
         n_fixed = params['fixed_link_masses'].shape[0]
         chain_mass = float(params['chain_data'][0]['masses'].sum())
@@ -163,6 +169,28 @@ class TestBuildWorldCentroidFnNumpy(unittest.TestCase):
                            for link in rarm_links])
         cog = np.asarray(cog_fn([angles]))
         np.testing.assert_allclose(cog, ref, atol=1e-7)
+
+    def test_carried_links_move_with_the_chain(self):
+        from skrobot.dynamics import build_world_centroid_fn
+        from skrobot.dynamics import extract_robot_centroid_params
+        from skrobot.models import Fetch
+
+        fetch = Fetch()
+        fetch.reset_pose()
+        rarm_links = list(fetch.rarm.link_list)
+        params = extract_robot_centroid_params(fetch, link_lists=rarm_links)
+        get_lt, _ = _fk_chain_factory(fetch, rarm_links, 'numpy')
+        cog_fn = build_world_centroid_fn(
+            params, get_link_transforms=get_lt, backend=np)
+
+        # Move the arm away from the pose the parameters were taken in.
+        for link in rarm_links:
+            joint = link.joint
+            joint.joint_angle(np.clip(
+                joint.joint_angle() + 0.8, joint.min_angle, joint.max_angle))
+        ref = fetch.update_mass_properties()['total_centroid']
+        angles = np.array([link.joint.joint_angle() for link in rarm_links])
+        np.testing.assert_allclose(cog_fn([angles]), ref, atol=1e-6)
 
     def test_multi_chain_matches_reference(self):
         from skrobot.dynamics import build_world_centroid_fn
