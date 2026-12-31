@@ -61,6 +61,34 @@ class TestExternalMoments(unittest.TestCase):
             robot.torque_vector(moment_list=[moment], gravity=np.zeros(3)),
             self._expected(robot, moment, (first.name,)), atol=1e-6)
 
+    def test_moment_after_turning_the_base(self):
+        robot = _robot()
+        robot.torque_vector()
+        robot.rotate(1.0, 'x')
+        moment = np.array([0.5, -1.0, 2.0])
+        np.testing.assert_allclose(
+            robot.torque_vector(
+                moment_list=[moment], target_coords=[robot.la2],
+                gravity=np.zeros(3)),
+            self._expected(robot, moment, ('la0', 'la1', 'la2')), atol=1e-6)
+
+    def test_built_function_takes_world_frame_moments(self):
+        from skrobot.backend import get_backend
+        from skrobot.dynamics import build_inverse_dynamics_fn
+        robot = _robot()
+        links = [j.child_link for j in robot.joint_list]
+        moments = np.zeros((len(links), 3))
+        moments[links.index(robot.la2)] = [0.5, -1.0, 2.0]
+        fn = build_inverse_dynamics_fn(
+            robot, links, backend=get_backend('numpy'))
+        q = robot.angle_vector()
+        zero = np.zeros(len(links))
+        for motion in ({}, dict(qd=zero, qdd=zero)):
+            np.testing.assert_allclose(
+                fn(q, gravity=np.zeros(3), external_moments=moments, **motion),
+                self._expected(robot, np.array([0.5, -1.0, 2.0]),
+                               ('la0', 'la1', 'la2')), atol=1e-6)
+
 
 if __name__ == '__main__':
     unittest.main()

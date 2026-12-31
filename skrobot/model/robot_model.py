@@ -5824,7 +5824,7 @@ class RobotModel(CascadedLink):
         -------
         id_fn : callable
             Function that takes (q, gravity) and returns joint torques.
-            Gravity and external forces are in the world frame, for the
+            Gravity and external loads are in the world frame, for the
             pose the robot has when it is called.
         """
         from skrobot.backend import get_backend
@@ -5893,17 +5893,20 @@ class RobotModel(CascadedLink):
         base = self._inverse_dynamics_base(link_list)
         built_rot = None if base is None else base.worldrot().copy()
 
-        def id_fn(q, gravity, external_forces=None, point_forces=None,
-                  **kwargs):
+        def id_fn(q, gravity, external_forces=None, external_moments=None,
+                  point_forces=None, **kwargs):
             if base is not None:
                 to_built = base.worldrot() @ built_rot.T
                 gravity = np.asarray(gravity) @ to_built
                 if external_forces is not None:
                     external_forces = external_forces @ to_built
+                if external_moments is not None:
+                    external_moments = external_moments @ to_built
                 if point_forces is not None:
                     point_forces = point_forces @ to_built
             return built_fn(q, gravity=gravity,
                             external_forces=external_forces,
+                            external_moments=external_moments,
                             point_forces=point_forces, **kwargs)
 
         # Cache it
