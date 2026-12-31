@@ -473,7 +473,7 @@ def triple_product(a, b, c):
 
     Examples
     --------
-    >>> from skrobot.math import triple_product
+    >>> from skrobot.coordinates.math import triple_product
     >>> triple_product([1, 1, 1], [1, 1, 1], [1, 1, 1])
     0
     >>> triple_product([1, 0, 0], [0, 1, 0], [0, 0, 1])

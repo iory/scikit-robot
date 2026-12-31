@@ -26,7 +26,7 @@ Physical Model:
     implement gravity compensation.
 
 Usage:
-    >>> from skrobot.dynamics.jax_dynamics import build_gravity_fn
+    >>> from skrobot.dynamics import build_gravity_fn
     >>> gravity_fn = build_gravity_fn(robot_model)
     >>> tau = gravity_fn(joint_angles, masses, coms)
 """
@@ -470,7 +470,7 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
     Examples
     --------
     >>> from skrobot.models import Panda
-    >>> from skrobot.dynamics.jax_dynamics import build_gravity_fn
+    >>> from skrobot.dynamics import build_gravity_fn
     >>> robot = Panda()
     >>> gravity_fn = build_gravity_fn(robot)
     >>> import numpy as np
