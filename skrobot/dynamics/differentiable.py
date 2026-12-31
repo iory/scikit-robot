@@ -1003,9 +1003,12 @@ def extract_inverse_dynamics_parameters(robot_model, link_list=None,
             com = np.zeros(3)
         link_coms.append(np.array(com, dtype=np.float64))
 
-        # Inertia tensor
+        # Inertia tensor. Without mass there is none: Link() starts out
+        # with 1 kg m^2, which stays when only the mass is set to zero.
         inertia = getattr(link, 'inertia_tensor', None)
-        if inertia is None:
+        if mass == 0.0:
+            inertia = np.zeros((3, 3))
+        elif inertia is None:
             inertia = np.eye(3) * 0.001  # Small default inertia
         link_inertias.append(np.array(inertia, dtype=np.float64))
 
