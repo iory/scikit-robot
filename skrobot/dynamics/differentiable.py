@@ -35,6 +35,8 @@ import numpy as np
 
 from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
+from skrobot.dynamics.gravity import _build_link_transforms_function
+from skrobot.dynamics.gravity import _lump_carried_links
 
 
 def extract_dynamics_parameters(robot_model, link_list=None):
@@ -55,8 +57,10 @@ def extract_dynamics_parameters(robot_model, link_list=None):
         - joint_axes: (n_joints, 3) rotation axes
         - link_translations: (n_joints, 3) static translations
         - link_rotations: (n_joints, 3, 3) static rotations
-        - default_masses: (n_joints,) default link masses
-        - default_coms: (n_joints, 3) default center of mass positions
+        - default_masses: (n_joints,) mass moving with each link: its own
+          and that of the links it carries that are not in link_list, such
+          as those attached with fixed joints
+        - default_coms: (n_joints, 3) center of that mass in the link frame
         - joint_limits_lower: (n_joints,) lower limits
         - joint_limits_upper: (n_joints,) upper limits
         - base_position: (3,) base position
@@ -75,8 +79,6 @@ def extract_dynamics_parameters(robot_model, link_list=None):
     joint_axes = []
     link_translations = []
     link_rotations = []
-    default_masses = []
-    default_coms = []
     joint_limits_lower = []
     joint_limits_upper = []
 
@@ -104,14 +106,6 @@ def extract_dynamics_parameters(robot_model, link_list=None):
             else:
                 link_rotations.append(np.eye(3, dtype=np.float64))
 
-        # Mass properties
-        mass = getattr(link, 'mass', None) or 0.1  # Default 100g
-        com = getattr(link, 'centroid', None)
-        if com is None:
-            com = np.zeros(3)
-        default_masses.append(float(mass))
-        default_coms.append(np.array(com, dtype=np.float64))
-
         # Joint limits
         min_angle = getattr(joint, 'min_angle', None)
         max_angle = getattr(joint, 'max_angle', None)
@@ -131,13 +125,17 @@ def extract_dynamics_parameters(robot_model, link_list=None):
         base_position = np.zeros(3, dtype=np.float64)
         base_rotation = np.eye(3, dtype=np.float64)
 
+    mass_params = extract_inverse_dynamics_parameters(robot_model, link_list)
+    masses, coms = _lump_carried_links(mass_params)
+    original_to_sorted = mass_params['original_to_sorted']
+
     return {
         'n_joints': n_joints,
         'joint_axes': np.array(joint_axes, dtype=np.float64),
         'link_translations': np.array(link_translations, dtype=np.float64),
         'link_rotations': np.array(link_rotations, dtype=np.float64),
-        'default_masses': np.array(default_masses, dtype=np.float64),
-        'default_coms': np.array(default_coms, dtype=np.float64),
+        'default_masses': masses[original_to_sorted],
+        'default_coms': coms[original_to_sorted],
         'joint_limits_lower': np.array(joint_limits_lower, dtype=np.float64),
         'joint_limits_upper': np.array(joint_limits_upper, dtype=np.float64),
         'base_position': base_position,
@@ -475,7 +473,13 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         - gravity: (3,) gravity vector (default: [0, 0, -9.81])
 
         Returns:
-        - tau: (n_joints,) gravity torques in N*m
+        - tau: (n_joints,) gravity torques in N*m, or forces in N for
+          prismatic joints
+
+        All in the order of link_list. Only the given masses count: what
+        a link carries through fixed joints has to be included in its mass,
+        as in default_masses and default_coms of
+        extract_dynamics_parameters().
 
     Examples
     --------
@@ -495,20 +499,10 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         except (ImportError, KeyError):
             backend = get_backend('numpy')
 
-    # Extract parameters
-    params = extract_dynamics_parameters(robot_model, link_list)
-
-    # Convert to backend arrays (these become traced constants)
-    joint_axes = backend.array(params['joint_axes'])
-    link_translations = backend.array(params['link_translations'])
-    link_rotations = backend.array(params['link_rotations'])
-    base_position = backend.array(params['base_position'])
-    base_rotation = backend.array(params['base_rotation'])
-    n_joints = params['n_joints']
-
-    def rodrigues_rotation(axis, angle):
-        """Rodrigues' rotation formula: axis-angle -> rotation matrix."""
-        return _rodrigues_rotation(backend, axis, angle)
+    params = extract_inverse_dynamics_parameters(
+        robot_model, link_list, include_all_mass_links=False)
+    sorted_to_original = params['sorted_to_original']
+    compute_link_transforms = _build_link_transforms_function(params, backend)
 
     def potential_energy(q, masses, coms, gravity):
         """Compute gravitational potential energy.
@@ -534,19 +528,10 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
         U : float
             Total potential energy in Joules.
         """
-        pos = base_position
-        rot = base_rotation
+        positions, rotations = compute_link_transforms(q)
         total_energy = 0.0
 
-        for i in range(n_joints):
-            # Apply static transform
-            pos = pos + rot @ link_translations[i]
-            rot = rot @ link_rotations[i]
-
-            # Apply joint rotation
-            joint_rot = rodrigues_rotation(joint_axes[i], q[i])
-            rot = rot @ joint_rot
-
+        for pos, rot, i in zip(positions, rotations, sorted_to_original):
             # COM position in world frame
             com_world = rot @ coms[i] + pos
 
