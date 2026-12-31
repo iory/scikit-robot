@@ -14,7 +14,7 @@ Control ROS-enabled robots:
 
 .. code-block:: python
 
-   from skrobot.interfaces.ros import ROSRobotInterfaceBase
+   from skrobot.interfaces.ros.base import ROSRobotInterfaceBase
 
    class MyRobotInterface(ROSRobotInterfaceBase):
        def __init__(self, *args, **kwargs):
