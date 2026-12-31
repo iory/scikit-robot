@@ -121,6 +121,19 @@ class TestBranchedTorqueVector(unittest.TestCase):
         grad = _central_difference(robot, lambda: _potential_energy(robot))
         np.testing.assert_allclose(tau, grad, rtol=RTOL, atol=1e-6)
 
+    def test_compute_gravity_torque_is_energy_gradient(self):
+        from skrobot.dynamics import compute_gravity_torque
+        robot = _robot()
+        grad = _central_difference(robot, lambda: _potential_energy(robot))
+        np.testing.assert_allclose(
+            compute_gravity_torque(robot, gravity=GRAVITY), grad,
+            rtol=RTOL, atol=1e-6)
+        # A joint feels the links it carries, listed or not.
+        np.testing.assert_allclose(
+            compute_gravity_torque(robot, gravity=GRAVITY,
+                                   link_list=[robot.lc0, robot.la1]),
+            grad[[4, 1]], rtol=RTOL, atol=1e-6)
+
     @unittest.skipUnless(HAS_JAX, 'JAX not available')
     def test_jax_gravity_functions(self):
         from skrobot.backend import get_backend

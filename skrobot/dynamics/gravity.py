@@ -17,6 +17,15 @@ from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
 
 
+def _is_carried_by(link, ancestor):
+    """Whether link is ancestor itself or hangs below it."""
+    while link is not None:
+        if link is ancestor:
+            return True
+        link = link.parent
+    return False
+
+
 def compute_gravity_torque(
     robot_model,
     joint_angles=None,
@@ -34,13 +43,15 @@ def compute_gravity_torque(
     gravity : array-like, optional
         Gravity vector in world frame. Default: [0, 0, -9.81]
     link_list : list, optional
-        Links to consider. If None, uses all movable joints.
+        Links whose joints to compute torques for. If None, uses all
+        movable joints. Every link a joint carries counts towards its
+        torque, whether or not it is in this list.
 
     Returns
     -------
     torques : np.ndarray, shape (n_joints,)
-        Torque [N*m] each joint must exert to hold the pose against
-        gravity, dU/dq.
+        Torque [N*m], or force [N] for a prismatic joint, each joint must
+        exert to hold the pose against gravity, dU/dq.
 
     Examples
     --------
@@ -82,9 +93,10 @@ def compute_gravity_torque(
 
         total_torque = 0.0
 
-        # Sum contributions from all links j >= i
-        for j in range(i, n_joints):
-            link_j = link_list[j]
+        # Sum contributions from all links the joint carries
+        for link_j in robot_model.link_list:
+            if not _is_carried_by(link_j, link_i):
+                continue
 
             # Get mass and COM
             mass = getattr(link_j, 'mass', 0.0) or 0.0
@@ -97,14 +109,19 @@ def compute_gravity_torque(
             else:
                 com_local = np.asarray(com_local)
 
+            # Gravity force
+            F_gravity = mass * gravity
+
+            if joint_i.joint_type == 'prismatic':
+                # The joint only feels the force along its axis
+                total_torque += np.dot(F_gravity, joint_axis)
+                continue
+
             # COM in world frame
             com_world = link_j.worldrot() @ com_local + link_j.worldpos()
 
             # Moment arm from joint i to COM j
             r = com_world - joint_pos
-
-            # Gravity force
-            F_gravity = mass * gravity
 
             # Torque = r x F, projected onto joint axis
             torque_vec = np.cross(r, F_gravity)
