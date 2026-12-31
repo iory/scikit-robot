@@ -849,6 +849,17 @@ class TestMath(unittest.TestCase):
             testing.assert_almost_equal(batch[i], scalar)
             testing.assert_almost_equal(batch_second[i], second)
 
+    def test_quaternion2rpy_second_solution(self):
+        # Both results have to rebuild the rotation they came from.
+        rpys = np.array([[0.4, -0.9, 0.2],
+                         [-1.2, 0.7, 2.0],
+                         [0.0, 0.0, -np.pi / 2],
+                         [2.5, 0.0, 0.0]])
+        qs = np.array([rpy2quaternion(rpy) for rpy in rpys])
+        for q, second in zip(qs, quaternion2rpy(qs)[1]):
+            testing.assert_almost_equal(rpy_matrix(*second),
+                                        quaternion2matrix(q))
+
     def test_quaternion2rpy_at_gimbal_lock(self):
         # pitch = +/- 90 deg makes the angles ambiguous but not the rotation,
         # so the rebuilt matrix must still match.
