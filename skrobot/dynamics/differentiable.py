@@ -177,10 +177,12 @@ def extract_robot_centroid_params(robot_model, link_lists=None):
     Splits every robot link with positive mass into
 
     * ``chain`` links — links whose world poses are produced by FK on
-      one of the chains in ``link_lists``;
-    * ``fixed`` links — links that are rigidly attached to the base,
-      so their world poses follow the base pose alone (this includes
-      every link when ``link_lists`` is ``None``).
+      one of the chains in ``link_lists``, and the links they carry
+      (such as a gripper), which move with them in the pose they have
+      now;
+    * ``fixed`` links — the links no chain carries, so their world
+      poses follow the base pose alone (this includes every link when
+      ``link_lists`` is ``None``).
 
     The output feeds :func:`build_world_centroid_fn`, which returns a
     callable that evaluates the world centre of gravity for a given
@@ -221,7 +223,9 @@ def extract_robot_centroid_params(robot_model, link_lists=None):
 
         ``chain_data[i]['link_indices']`` indexes into
         ``link_lists[i]``; the FK results for that chain must be
-        consistent with that index order.
+        consistent with that index order. A carried link has the index
+        of the chain link that carries it, so an index can occur more
+        than once, and its centroid is in the frame of that chain link.
     """
     if link_lists is None:
         chains = []
@@ -261,9 +265,15 @@ def extract_robot_centroid_params(robot_model, link_lists=None):
             dtype=np.float64,
         )
         total_mass += float(m)
-        key = id(link)
-        if key in chain_lookup:
-            ci, li = chain_lookup[key]
+        # The link itself or the closest link above it that is in a chain
+        carrier = link
+        while carrier is not None and id(carrier) not in chain_lookup:
+            carrier = carrier.parent
+        if carrier is not None:
+            ci, li = chain_lookup[id(carrier)]
+            if carrier is not link:
+                com_world = link.worldrot() @ c + link.worldpos()
+                c = carrier.worldrot().T @ (com_world - carrier.worldpos())
             per_chain_indices[ci].append(li)
             per_chain_centroids[ci].append(c)
             per_chain_masses[ci].append(float(m))
