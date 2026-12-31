@@ -26,7 +26,7 @@ Physical Model:
     implement gravity compensation.
 
 Usage:
-    >>> from skrobot.dynamics.jax_dynamics import build_gravity_fn
+    >>> from skrobot.dynamics import build_gravity_fn
     >>> gravity_fn = build_gravity_fn(robot_model)
     >>> tau = gravity_fn(joint_angles, masses, coms)
 """
@@ -480,7 +480,7 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
     Examples
     --------
     >>> from skrobot.models import Panda
-    >>> from skrobot.dynamics.jax_dynamics import build_gravity_fn
+    >>> from skrobot.dynamics import build_gravity_fn
     >>> robot = Panda()
     >>> gravity_fn = build_gravity_fn(robot)
     >>> import numpy as np
@@ -744,11 +744,11 @@ def estimate_external_torque(
 ):
     """Estimate external torque (e.g., from human touch).
 
-    The external torque is the difference between measured torque
-    and expected gravity torque:
+    At rest the servo and the external torque together hold the robot
+    against gravity, τ_measured + τ_external = τ_gravity, so:
 
-        τ_external = τ_measured - τ_gravity
-                   = K * (q_cmd - q_actual) - ∂U/∂q
+        τ_external = τ_gravity - τ_measured
+                   = ∂U/∂q - K * (q_cmd - q_actual)
 
     If τ_external ≈ 0, the robot is in static equilibrium.
     If τ_external ≠ 0, something (like a human) is pushing the robot.
@@ -799,8 +799,8 @@ def estimate_external_torque(
     # Expected gravity torque
     tau_gravity = gravity_fn(q_actual, masses, coms, gravity)
 
-    # External torque = measured - expected
-    tau_external = tau_measured - tau_gravity
+    # What the servo does not supply comes from outside
+    tau_external = tau_gravity - tau_measured
 
     return tau_external
 
@@ -1234,6 +1234,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
                 'relative_rot': backend.array(relative_rot),
                 'mass': extra_mass,
                 'com': backend.array(extra_com),
+                'inertia': backend.array(params['all_mass_link_inertias'][k]),
             })
 
     n_extra = len(extra_mass_data)
@@ -1245,6 +1246,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
         extra_relative_rot = backend.stack([d['relative_rot'] for d in extra_mass_data])
         extra_masses = backend.array([d['mass'] for d in extra_mass_data])
         extra_coms = backend.stack([d['com'] for d in extra_mass_data])
+        extra_inertias = backend.stack([d['inertia'] for d in extra_mass_data])
 
     def rodrigues_rotation(axis, angle):
         """Rodrigues' rotation formula: axis-angle -> rotation matrix."""
@@ -1557,14 +1559,29 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
                     # Vector from joint i to extra CoM
                     r = extra_com_world - joint_pos
 
-                    # Gravity force
-                    F_gravity = extra_masses[k] * gravity
+                    F_total = extra_masses[k] * gravity
+
+                    if is_dynamic:
+                        # The extra link moves with the one it is fixed to
+                        ang_vel = ang_vels[attach_idx]
+                        ang_acc = ang_accs[attach_idx]
+                        r_com = extra_com_world - attach_pos
+                        com_acc = lin_accs[attach_idx] + backend.cross(ang_acc, r_com)
+                        com_acc = com_acc + backend.cross(
+                            ang_vel, backend.cross(ang_vel, r_com))
+                        F_total = F_total - extra_masses[k] * com_acc
 
                     # Torque contribution (masked)
-                    torque_vec = backend.cross(r, F_gravity)
+                    torque_vec = backend.cross(r, F_total)
+
+                    if is_dynamic:
+                        I_world = extra_rot_world @ extra_inertias[k] @ extra_rot_world.T
+                        torque_vec = torque_vec - I_world @ ang_acc
+                        torque_vec = torque_vec - backend.cross(
+                            ang_vel, I_world @ ang_vel)
 
                     if is_prismatic_i:
-                        total_torque = total_torque + mask_k * backend.dot(F_gravity, axis_world)
+                        total_torque = total_torque + mask_k * backend.dot(F_total, axis_world)
                     else:
                         total_torque = total_torque + mask_k * backend.dot(torque_vec, axis_world)
 
