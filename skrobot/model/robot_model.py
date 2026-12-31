@@ -5863,9 +5863,11 @@ class RobotModel(CascadedLink):
         Parameters
         ----------
         external_forces : list of np.ndarray, optional
-            External forces [N] applied at external_coords.
+            External forces [N] applied at external_coords, in the world
+            frame.
         external_moments : list of np.ndarray, optional
-            External moments [Nm] applied at external_coords.
+            External moments [Nm] applied at external_coords, in the world
+            frame.
         external_coords : list of coordinates, optional
             Coordinate frames where external forces/moments are applied.
         gravity : np.ndarray, optional
@@ -5915,9 +5917,11 @@ class RobotModel(CascadedLink):
         Parameters
         ----------
         force_list : list of np.ndarray, optional
-            External forces [N] applied at target_coords.
+            External forces [N] applied at target_coords, in the world
+            frame.
         moment_list : list of np.ndarray, optional
-            External moments [Nm] applied at target_coords.
+            External moments [Nm] applied at target_coords, in the world
+            frame.
         target_coords : list of coordinates, optional
             Coordinate frames where forces/moments are applied.
         calc_statics_p : bool, optional
