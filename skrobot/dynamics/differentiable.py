@@ -37,6 +37,7 @@ from skrobot.backend import get_backend
 from skrobot.backend import rodrigues_rotation as _rodrigues_rotation
 from skrobot.dynamics.gravity import _build_link_transforms_function
 from skrobot.dynamics.gravity import _lump_carried_links
+from skrobot.dynamics.gravity import _warn_if_massless
 
 
 def extract_dynamics_parameters(robot_model, link_list=None):
@@ -483,15 +484,15 @@ def build_gravity_fn(robot_model, link_list=None, backend=None):
 
     Examples
     --------
-    >>> from skrobot.models import Panda
+    >>> from skrobot.models import Fetch
     >>> from skrobot.dynamics import build_gravity_fn
-    >>> robot = Panda()
-    >>> gravity_fn = build_gravity_fn(robot)
-    >>> import numpy as np
-    >>> q = np.zeros(7)
-    >>> masses = np.ones(7) * 0.5  # 500g per link
-    >>> coms = np.zeros((7, 3))
-    >>> tau = gravity_fn(q, masses, coms)
+    >>> from skrobot.dynamics import extract_dynamics_parameters
+    >>> robot = Fetch()
+    >>> links = robot.rarm.link_list
+    >>> gravity_fn = build_gravity_fn(robot, links)
+    >>> params = extract_dynamics_parameters(robot, links)
+    >>> q = robot.rarm.angle_vector()
+    >>> tau = gravity_fn(q, params['default_masses'], params['default_coms'])
     """
     if backend is None:
         try:
@@ -1136,12 +1137,11 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
 
     Examples
     --------
-    >>> from skrobot.models import Panda
+    >>> from skrobot.models import Fetch
     >>> from skrobot.dynamics import build_inverse_dynamics_fn
-    >>> robot = Panda()
+    >>> robot = Fetch()
     >>> id_fn = build_inverse_dynamics_fn(robot)
-    >>> import numpy as np
-    >>> q = np.zeros(7)
+    >>> q = robot.angle_vector()
     >>> tau = id_fn(q)  # Static gravity torques
     """
     if backend is None:
@@ -1162,6 +1162,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
     params = extract_inverse_dynamics_parameters(
         robot_model, link_list, include_all_mass_links=include_all_mass_links
     )
+    _warn_if_massless(params)
 
     # Convert to backend arrays (these become traced constants)
     joint_axes = backend.array(params['joint_axes'])
@@ -1675,12 +1676,11 @@ def build_torque_vector_fn(robot_model, link_list=None, backend=None,
 
     Examples
     --------
-    >>> from skrobot.models import Panda
+    >>> from skrobot.models import Fetch
     >>> from skrobot.dynamics import build_torque_vector_fn
-    >>> robot = Panda()
+    >>> robot = Fetch()
     >>> torque_fn = build_torque_vector_fn(robot)
-    >>> import numpy as np
-    >>> q = np.zeros(7)
+    >>> q = robot.angle_vector()
     >>> tau = torque_fn(q)  # Static gravity torques
     """
     id_fn = build_inverse_dynamics_fn(
@@ -2003,6 +2003,7 @@ def build_optimized_gravity_torque_fn(robot_model, link_list=None,
     params = extract_inverse_dynamics_parameters(
         robot_model, link_list, include_all_mass_links=True
     )
+    _warn_if_massless(params)
 
     dtype = jnp.float32 if use_float32 else jnp.float64
 
@@ -2275,6 +2276,7 @@ def build_gravity_torque_fn_vectorized(robot_model, link_list=None,
     params = extract_inverse_dynamics_parameters(
         robot_model, link_list, include_all_mass_links=True
     )
+    _warn_if_massless(params)
 
     dtype = jnp.float32 if use_float32 else jnp.float64
 
@@ -2475,6 +2477,7 @@ def build_rnea_gravity_fn(robot_model, link_list=None, use_float32=False):
     params = extract_inverse_dynamics_parameters(
         robot_model, link_list, include_all_mass_links=True
     )
+    _warn_if_massless(params)
 
     dtype = jnp.float32 if use_float32 else jnp.float64
 
@@ -2791,6 +2794,7 @@ def build_rnea_serial_gravity_fn(robot_model, link_list=None, use_float32=False)
     params = extract_inverse_dynamics_parameters(
         robot_model, link_list, include_all_mass_links=False
     )
+    _warn_if_massless(params)
 
     dtype = jnp.float32 if use_float32 else jnp.float64
     n_joints = params['n_joints']
