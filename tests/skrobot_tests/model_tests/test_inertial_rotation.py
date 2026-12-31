@@ -34,6 +34,14 @@ class TestInertialRotation(unittest.TestCase):
             self._inertia('0 0 1.5707963267948966'),
             [[2, -0.1, -0.3], [-0.1, 1, 0.2], [-0.3, 0.2, 3]], atol=1e-12)
 
+    def test_a_link_without_inertial_has_no_mass(self):
+        from skrobot.models.urdf import RobotModelFromURDF
+        robot = RobotModelFromURDF(
+            urdf='<robot name="r"><link name="base"/></robot>')
+        link = robot.link_list[0]
+        self.assertEqual(link.mass, 0.0)
+        np.testing.assert_array_equal(link.inertia_tensor, np.zeros((3, 3)))
+
 
 if __name__ == '__main__':
     unittest.main()
