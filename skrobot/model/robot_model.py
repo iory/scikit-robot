@@ -4006,6 +4006,11 @@ class RobotModel(CascadedLink):
                 else:
                     # Default fallback
                     link.inertia_tensor = np.eye(3) * 0.001
+
+                # URDF gives it in the inertial frame, turned by rpy
+                if urdf_link.inertial.origin is not None:
+                    rot = urdf_link.inertial.origin[:3, :3]
+                    link.inertia_tensor = rot @ link.inertia_tensor @ rot.T
             else:
                 # Set default minimal mass properties if not specified in URDF
                 link.mass = 0.001  # 1 gram
