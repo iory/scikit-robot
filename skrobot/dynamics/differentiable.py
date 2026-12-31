@@ -734,11 +734,11 @@ def estimate_external_torque(
 ):
     """Estimate external torque (e.g., from human touch).
 
-    The external torque is the difference between measured torque
-    and expected gravity torque:
+    At rest the servo and the external torque together hold the robot
+    against gravity, τ_measured + τ_external = τ_gravity, so:
 
-        τ_external = τ_measured - τ_gravity
-                   = K * (q_cmd - q_actual) - ∂U/∂q
+        τ_external = τ_gravity - τ_measured
+                   = ∂U/∂q - K * (q_cmd - q_actual)
 
     If τ_external ≈ 0, the robot is in static equilibrium.
     If τ_external ≠ 0, something (like a human) is pushing the robot.
@@ -789,8 +789,8 @@ def estimate_external_torque(
     # Expected gravity torque
     tau_gravity = gravity_fn(q_actual, masses, coms, gravity)
 
-    # External torque = measured - expected
-    tau_external = tau_measured - tau_gravity
+    # What the servo does not supply comes from outside
+    tau_external = tau_gravity - tau_measured
 
     return tau_external
 
