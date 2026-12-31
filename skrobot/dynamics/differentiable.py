@@ -1122,8 +1122,10 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
         - qd: (n_joints,) joint velocities (optional, zeros if None)
         - qdd: (n_joints,) joint accelerations (optional, zeros if None)
         - gravity: (3,) gravity vector (default: [0, 0, -9.81])
-        - external_forces: (n_joints, 3) external forces at each link (optional)
-        - external_moments: (n_joints, 3) external moments at each link (optional)
+        - external_forces: (n_joints, 3) external forces at each link CoM,
+          in the world frame (optional)
+        - external_moments: (n_joints, 3) external moments at each link, in
+          the world frame (optional)
 
         Returns:
         - tau: (n_joints,) joint torques in N*m
@@ -1401,9 +1403,9 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
         gravity : array, shape (3,), optional
             Gravity vector. Default: [0, 0, -9.81].
         external_forces : array, shape (n_joints, 3), optional
-            External forces at each link CoM.
+            External forces at each link CoM, in the world frame.
         external_moments : array, shape (n_joints, 3), optional
-            External moments at each link.
+            External moments at each link, in the world frame.
         point_forces : array, shape (n_points, 3), optional
             External forces applied at specific points (for target_coords).
         point_force_link_indices : array, shape (n_points,), optional
@@ -1518,8 +1520,7 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
 
                     # Add external moment at link j
                     if external_moments_sorted is not None:
-                        moment_world = rot_j @ external_moments_sorted[j]
-                        M_total = moment_world - M_inertial
+                        M_total = external_moments_sorted[j] - M_inertial
                     else:
                         M_total = -M_inertial
 
@@ -1573,13 +1574,14 @@ def build_inverse_dynamics_fn(robot_model, link_list=None, backend=None,
                     else:
                         total_torque = total_torque + mask_k * backend.dot(torque_vec, axis_world)
 
-            # Add external moment contribution if provided (static case)
-            if external_moments_sorted is not None and not is_dynamic:
+            # Add external moment contribution if provided (static case).
+            # A prismatic joint does not feel moments.
+            if (external_moments_sorted is not None and not is_dynamic
+                    and not is_prismatic_i):
                 for j in range(n_joints):
                     mask_j = descendant_matrix[i, j]
-                    rot_j = rotations[j]
-                    moment_world = rot_j @ external_moments_sorted[j]
-                    total_torque = total_torque + mask_j * backend.dot(moment_world, axis_world)
+                    total_torque = total_torque + mask_j * backend.dot(
+                        external_moments_sorted[j], axis_world)
 
             # Add point force contributions (for target_coords)
             if point_forces is not None and point_force_link_indices_sorted is not None:
@@ -1684,9 +1686,9 @@ def build_torque_vector_fn(robot_model, link_list=None, backend=None,
         gravity : array, shape (3,), optional
             Gravity vector. Default: [0, 0, -9.81].
         external_forces : array, shape (n_joints, 3), optional
-            External forces at each link CoM.
+            External forces at each link CoM, in the world frame.
         external_moments : array, shape (n_joints, 3), optional
-            External moments at each link.
+            External moments at each link, in the world frame.
         point_forces : array, shape (n_points, 3), optional
             External forces applied at specific points.
         point_force_link_indices : array, shape (n_points,), optional
@@ -1752,9 +1754,11 @@ def preprocess_external_forces(robot, force_list=None, moment_list=None,
     robot : RobotModel
         Robot model instance.
     force_list : list of np.ndarray, optional
-        External forces [N] applied at target_coords or link CoMs.
+        External forces [N] applied at target_coords or link CoMs, in the
+        world frame.
     moment_list : list of np.ndarray, optional
-        External moments [Nm] applied at target_coords or link CoMs.
+        External moments [Nm] applied at target_coords or link CoMs, in the
+        world frame.
     target_coords : list of Coordinates, optional
         Coordinate frames where forces/moments are applied.
         If None, forces/moments are applied at link CoMs.
@@ -1766,7 +1770,7 @@ def preprocess_external_forces(robot, force_list=None, moment_list=None,
     external_forces : np.ndarray or None
         Shape (n_joints, 3). Forces at link CoMs.
     external_moments : np.ndarray or None
-        Shape (n_joints, 3). Moments at link origins.
+        Shape (n_joints, 3). Moments on each link, in the world frame.
     point_forces : np.ndarray or None
         Shape (n_points, 3). Forces at arbitrary points.
     point_force_link_indices : np.ndarray or None
