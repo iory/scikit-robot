@@ -100,9 +100,8 @@ def create_vertex_colors_from_texture(mesh, verbose=False):
         if hasattr(mesh.visual.material, 'image') and mesh.visual.material.image is not None:
             texture_image = mesh.visual.material.image
         elif (hasattr(mesh.visual.material, 'baseColorTexture') and
-              mesh.visual.material.baseColorTexture is not None and
-              hasattr(mesh.visual.material.baseColorTexture, 'image')):
-            texture_image = mesh.visual.material.baseColorTexture.image
+              mesh.visual.material.baseColorTexture is not None):
+            texture_image = mesh.visual.material.baseColorTexture
 
     if hasattr(mesh.visual, 'uv') and mesh.visual.uv is not None:
         uv_coords = mesh.visual.uv
@@ -124,44 +123,21 @@ def create_vertex_colors_from_texture(mesh, verbose=False):
             print("No UV coordinates found, using default colors")
         return np.ones((len(mesh.vertices), 3)) * 0.5
 
-    # Convert texture image to numpy array
-    texture_np = np.array(texture_image)
-    if len(texture_np.shape) == 2:
-        # Grayscale image, convert to RGB
-        texture_np = np.stack([texture_np] * 3, axis=-1)
+    # Convert texture image to numpy array. convert() also resolves palettes
+    # and drops an alpha channel.
+    texture_np = np.array(texture_image.convert('RGB'))
     height, width = texture_np.shape[:2]
 
-    # UV coordinates are per triangle vertex, so we have 3 * num_faces UV coordinates
-    num_triangles = len(mesh.faces)
-    progress_step = max(1, num_triangles // 100)
-
-    for triangle_index in range(num_triangles):
-        # Process each vertex of the triangle
-        for local_vertex in range(3):
-            uv_index = triangle_index * 3 + local_vertex
-            if uv_index >= len(uv_coords):
-                continue
-
-            u, v = uv_coords[uv_index]
-            # Clamp UV coordinates to [0, 1] range
-            u = max(0, min(1, u))
-            v = max(0, min(1, v))
-
-            # Convert UV to pixel coordinates
-            x = int(u * (width - 1))
-            y = int(v * (height - 1))
-
-            # Get the global vertex index
-            global_vertex_index = mesh.faces[triangle_index][local_vertex]
-
-            # Sample the texture at this UV coordinate
-            vertex_colors[global_vertex_index] = texture_np[y, x][:3] / 255.0
-
-        if verbose and (triangle_index % progress_step) == 0:
-            print('#', end='', flush=True)
+    # trimesh keeps one UV coordinate per vertex, with v = 0 at the bottom of
+    # the image, while row 0 of the array is the top. Outside [0, 1]
+    # the texture repeats, as in trimesh's uv_to_color().
+    uv = np.asarray(uv_coords, dtype=np.float64)[:, :2]
+    x = np.round(uv[:, 0] * (width - 1)).astype(int) % width
+    y = np.round((1.0 - uv[:, 1]) * (height - 1)).astype(int) % height
+    vertex_colors[:] = texture_np[y, x, :3] / 255.0
 
     if verbose:
-        print()
+        print("Done.")
 
     return vertex_colors
 
@@ -207,11 +183,17 @@ def create_texture_from_vertex_colors(mesh):
             # Set UV coordinates
             triangle_uvs[UV_index] = [
                 (U + 0.5) / texture_dimension,
-                (V + 0.5) / texture_dimension
+                1.0 - (V + 0.5) / texture_dimension
             ]
 
-    # Create new mesh with same geometry
-    result_mesh = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces)
+    # Create new mesh with same geometry. A vertex can only have one UV
+    # coordinate, so every triangle gets its own three vertices.
+    corners = np.asarray(mesh.faces).reshape(-1)
+    result_mesh = trimesh.Trimesh(
+        vertices=mesh.vertices[corners],
+        faces=np.arange(len(corners)).reshape(-1, 3),
+        vertex_normals=mesh.vertex_normals[corners],
+        process=False)
 
     # Create PIL Image from texture
     from PIL import Image
@@ -457,6 +439,11 @@ def auto_simplify_quadric_decimation_with_texture_preservation(
             if hasattr(mesh.visual, 'vertex_colors'):
                 vertex_colors = np.array(mesh.visual.vertex_colors)[:, :3] / 255.0
                 o3d_mesh.vertex_colors = o3d.utility.Vector3dVector(vertex_colors)
+
+        # Triangles that do not share their vertices (at the seams of a texture,
+        # or everywhere in what create_texture_from_vertex_colors() returns)
+        # would be torn apart by the decimation.
+        o3d_mesh.remove_duplicated_vertices()
 
         # Perform decimation
         if verbose:
