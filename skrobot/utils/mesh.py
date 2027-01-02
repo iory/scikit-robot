@@ -123,18 +123,17 @@ def create_vertex_colors_from_texture(mesh, verbose=False):
             print("No UV coordinates found, using default colors")
         return np.ones((len(mesh.vertices), 3)) * 0.5
 
-    # Convert texture image to numpy array
-    texture_np = np.array(texture_image)
-    if len(texture_np.shape) == 2:
-        # Grayscale image, convert to RGB
-        texture_np = np.stack([texture_np] * 3, axis=-1)
+    # Convert texture image to numpy array. convert() also resolves palettes
+    # and drops an alpha channel.
+    texture_np = np.array(texture_image.convert('RGB'))
     height, width = texture_np.shape[:2]
 
     # trimesh keeps one UV coordinate per vertex, with v = 0 at the bottom of
-    # the image, while row 0 of the array is the top.
-    uv = np.clip(np.asarray(uv_coords, dtype=np.float64)[:, :2], 0.0, 1.0)
-    x = np.round(uv[:, 0] * (width - 1)).astype(int)
-    y = np.round((1.0 - uv[:, 1]) * (height - 1)).astype(int)
+    # the image, while row 0 of the array is the top. Outside [0, 1]
+    # the texture repeats, as in trimesh's uv_to_color().
+    uv = np.asarray(uv_coords, dtype=np.float64)[:, :2]
+    x = np.round(uv[:, 0] * (width - 1)).astype(int) % width
+    y = np.round((1.0 - uv[:, 1]) * (height - 1)).astype(int) % height
     vertex_colors[:] = texture_np[y, x, :3] / 255.0
 
     if verbose:
@@ -440,6 +439,11 @@ def auto_simplify_quadric_decimation_with_texture_preservation(
             if hasattr(mesh.visual, 'vertex_colors'):
                 vertex_colors = np.array(mesh.visual.vertex_colors)[:, :3] / 255.0
                 o3d_mesh.vertex_colors = o3d.utility.Vector3dVector(vertex_colors)
+
+        # Triangles that do not share their vertices (at the seams of a texture,
+        # or everywhere in what create_texture_from_vertex_colors() returns)
+        # would be torn apart by the decimation.
+        o3d_mesh.remove_duplicated_vertices()
 
         # Perform decimation
         if verbose:
