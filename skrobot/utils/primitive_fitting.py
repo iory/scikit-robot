@@ -344,6 +344,22 @@ def create_primitive_mesh(primitive_params):
         mesh.apply_translation(center)
         return mesh
 
+    elif prim_type == 'capsule':
+        radius = primitive_params['radius']
+        height = primitive_params['height']
+        axis = primitive_params['axis']
+
+        mesh = trimesh.creation.capsule(radius=radius, height=height)
+        # trimesh puts one end at the origin, or the middle, by version.
+        mesh.apply_translation(-mesh.bounds.mean(axis=0))
+
+        transform = np.eye(4)
+        transform[:3, :3] = rotation_matrix_from_vectors([0, 0, 1], axis)
+        mesh.apply_transform(transform)
+
+        mesh.apply_translation(center)
+        return mesh
+
     else:
         raise ValueError(f"Unknown primitive type: {prim_type}")
 

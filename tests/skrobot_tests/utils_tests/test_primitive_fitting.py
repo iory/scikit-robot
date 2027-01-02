@@ -4,6 +4,7 @@ import numpy as np
 import trimesh
 
 from skrobot.coordinates.math import rpy_matrix
+from skrobot.utils.primitive_fitting import create_primitive_mesh
 from skrobot.utils.primitive_fitting import fit_primitive_to_mesh
 from skrobot.utils.primitive_fitting import fit_sphere_to_mesh
 from skrobot.utils.primitive_fitting import primitive_params_to_origin
@@ -161,6 +162,17 @@ class TestFitCapsule(unittest.TestCase):
             worst = _max_distance_to_segment(
                 mesh.vertices, center - half, center + half)
             self.assertLessEqual(worst, params['radius'] + 1e-9)
+
+    def test_capsule_mesh_matches_the_fit(self):
+        mesh = trimesh.creation.box(extents=[0.40, 0.06, 0.05])
+        mesh.apply_translation([1.0, -2.0, 3.0])
+        params = fit_primitive_to_mesh(mesh, primitive_type='capsule')
+        capsule = create_primitive_mesh(params)
+        radius = params['radius']
+        half = np.array([params['height'] / 2 + radius, radius, radius])
+        np.testing.assert_allclose(
+            capsule.bounds,
+            [params['center'] - half, params['center'] + half], atol=1e-3)
 
 
 class TestFitSphere(unittest.TestCase):
