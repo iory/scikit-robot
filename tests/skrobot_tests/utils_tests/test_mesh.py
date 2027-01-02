@@ -1,8 +1,11 @@
 import unittest
 
 import numpy as np
+from PIL import Image
 import trimesh
 
+from skrobot.utils.mesh import create_texture_from_vertex_colors
+from skrobot.utils.mesh import create_vertex_colors_from_texture
 from skrobot.utils.mesh import split_mesh_by_face_color
 
 
@@ -67,6 +70,49 @@ class TestSplitMeshByFaceColorNormals(unittest.TestCase):
         self.assertGreater(len(submeshes), 1)
         for submesh in submeshes:
             self.assertNotIn('vertex_normals', submesh._cache.cache)
+
+
+class TestTextureVertexColors(unittest.TestCase):
+
+    vertices = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]]
+    faces = [[0, 1, 2], [0, 2, 3]]
+
+    def test_colors_are_read_at_the_uv_of_each_vertex(self):
+        # The corners of the image, from the top left to the bottom right.
+        image = Image.fromarray(np.array(
+            [[[255, 0, 0], [0, 255, 0]],
+             [[0, 0, 255], [255, 255, 0]]], dtype=np.uint8))
+        materials = [
+            trimesh.visual.material.SimpleMaterial(image=image),
+            trimesh.visual.material.PBRMaterial(baseColorTexture=image)]
+        for material in materials:
+            with self.subTest(material=type(material).__name__):
+                mesh = trimesh.Trimesh(
+                    self.vertices, self.faces, process=False)
+                mesh.visual = trimesh.visual.TextureVisuals(
+                    uv=np.array(self.vertices, dtype=float)[:, :2],
+                    material=material)
+                # v = 0 is the bottom of the image.
+                np.testing.assert_allclose(
+                    create_vertex_colors_from_texture(mesh),
+                    [[0, 0, 1], [1, 1, 0], [0, 1, 0], [1, 0, 0]])
+
+    def test_texture_keeps_the_color_of_each_corner(self):
+        colors = np.array([[255, 0, 0, 255], [0, 255, 0, 255],
+                           [0, 0, 255, 255], [255, 255, 0, 255]],
+                          dtype=np.uint8)
+        mesh = trimesh.Trimesh(
+            self.vertices, self.faces, vertex_colors=colors, process=False)
+        textured = create_texture_from_vertex_colors(mesh)
+
+        self.assertEqual(len(textured.visual.uv), len(textured.vertices))
+        np.testing.assert_allclose(textured.triangles, mesh.triangles)
+        expected = colors[np.ravel(self.faces)]
+        np.testing.assert_array_equal(
+            textured.visual.to_color().vertex_colors, expected)
+        np.testing.assert_allclose(
+            create_vertex_colors_from_texture(textured),
+            expected[:, :3] / 255.0)
 
 
 if __name__ == '__main__':
